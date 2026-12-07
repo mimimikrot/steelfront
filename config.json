@@ -1,0 +1,15 @@
+{
+ "res": [
+  1920,
+  1080
+ ],
+ "fullscreen": false,
+ "relief": true,
+ "smooth": true,
+ "labels": true,
+ "cities": true,
+ "effects": true,
+ "fps": 144,
+ "music": 10,
+ "sound": false
+}
