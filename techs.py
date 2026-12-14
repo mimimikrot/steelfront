@@ -1,5 +1,3 @@
-"""Дерево технологий. Каждая ветка — цепочка: следующая требует предыдущую."""
-
 CATEGORIES = [
     ("inf", "Пехота"),
     ("art", "Артиллерия"),
@@ -105,7 +103,6 @@ RESEARCH_SPEED = 0.55
 
 
 def research_days(tech, year, bonus):
-    """Технологии «из будущего» дороже: +50% за каждый год вперёд."""
     ahead = max(0, tech["year"] - year)
     return tech["days"] * RESEARCH_SPEED * (1 + 0.5 * ahead) / (1 + bonus)
 

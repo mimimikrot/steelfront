@@ -1,5 +1,3 @@
-"""Значки войск на карте: танк, солдат, пушка, грузовик, БТР, корабль.
-Рисуются один раз в высоком разрешении белым силуэтом с чёрной обводкой и кэшируются по цвету и размеру."""
 import pygame
 
 S = 4
@@ -17,7 +15,6 @@ def _r(x, y, w, h):
 
 
 def _draw_shape(s, utype, c):
-    """Силуэт одного типа войск цветом c на поверхности BW*S x BH*S."""
     if utype == "tank":
         pygame.draw.rect(s, c, _r(6, 22, 38, 9), border_radius=4 * S)
         pygame.draw.polygon(s, c, _p([(9, 22), (12, 15), (40, 15), (43, 22)]))
@@ -74,7 +71,6 @@ def _silhouette(utype):
 
 
 def marker(utype, color, w, h):
-    """Готовый значок: плашка цвета страны, сверху силуэт войска."""
     key = (utype, color, w, h)
     s = _cache.get(key)
     if s is None:

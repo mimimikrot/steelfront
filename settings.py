@@ -1,4 +1,3 @@
-"""Общие константы игры IT STEP ACADEMY FRONT."""
 import os
 
 ROOT = os.path.dirname(os.path.abspath(__file__))

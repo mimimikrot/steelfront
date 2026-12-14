@@ -1,4 +1,3 @@
-"""Состояние партии и симуляция: движение, бой, флот, войны, капитуляции, сохранения."""
 import colorsys
 import datetime
 import math
@@ -36,7 +35,6 @@ def tag_color(tag):
 
 
 def absorb(hits, defense):
-    """Атаки сверх защиты бьют в 4 раза больнее."""
     if hits <= defense:
         return hits * 0.1
     return defense * 0.1 + (hits - defense) * 0.4
@@ -147,7 +145,6 @@ class Game:
         cont = {c["tag"]: c["continent"] for c in meta}
 
         def integral(t, owner):
-            """Своя земля: тот же тег, зависимая территория или присоединённая страна на том же континенте."""
             return t == owner or base_of.get(t) == owner or cont.get(t) == cont.get(owner, cont.get(t))
 
         self._integral = integral
@@ -290,7 +287,6 @@ class Game:
                         self.spawn_ship(c, st, quiet=True)
 
     def _deploy_spots(self, c, n):
-        """Сначала граница с врагами, потом всё остальное по удалённости от столицы."""
         own_set = set(np.nonzero(self.owner == c.idx)[0].tolist())
         W = self.world
         order, seen, q = [], {c.capital}, deque([c.capital])
@@ -323,11 +319,9 @@ class Game:
         return b in self.enemies.get(a, ())
 
     def boss(self, t):
-        """Хозяин марионетки (или сама страна)."""
         return self.countries[t].overlord or t
 
     def bloc(self, t):
-        """Хозяин и все его марионетки."""
         b = self.boss(t)
         return {b} | {x for x, c in self.countries.items() if c.overlord == b and c.alive}
 
@@ -349,8 +343,6 @@ class Game:
         self.__dict__.pop("_enter", None)
 
     def enterable(self, tag):
-        """Список «можно ли войти» по провинциям суши — для поиска пути (в разы быстрее can_enter).
-        shortcut: считается раз в час, захваты внутри часа не видит; шаги марша всё равно проверяет _move."""
         cache = self.__dict__.setdefault("_enter", {})
         hit = cache.get(tag)
         if hit and hit[0] == self.hour:
@@ -368,11 +360,9 @@ class Game:
         return None
 
     def stationed(self, p, exclude=None):
-        """Дивизии, которые стоят в провинции (не проходят транзитом)."""
         return [i for i in self.prov_units.get(p, ()) if i != exclude and not self.divisions[i].path]
 
     def free_near(self, start, tag, exclude=None, limit=600):
-        """Ближайшая к start своя/союзная провинция без дивизий (одна дивизия на клетку)."""
         W = self.world
         seen, q = {start}, deque([start])
         while q and len(seen) < limit:
@@ -429,7 +419,6 @@ class Game:
         return True
 
     def order_move(self, div_ids, target):
-        """Приказ: идти в target. Несколько дивизий распределяются по соседним свободным клеткам."""
         W = self.world
         ds = [self.divisions[i] for i in div_ids if i in self.divisions]
         if not ds:
@@ -491,7 +480,6 @@ class Game:
         return True
 
     def leg_len(self, owner, a, b):
-        """Длина отрезка; по вражеской земле медленнее, а рядом с вражескими дивизиями ещё медленнее (зона контроля)."""
         W = self.world
         km = W.km(a, b)
         if b < W.n_land:
@@ -519,7 +507,6 @@ class Game:
         return km
 
     def _halt(self, d):
-        """Остановить дивизию. Застрявшую в море — вернуть домой (или расформировать)."""
         d.path = []
         d.attacking = None
         if d.prov >= self.world.n_land:
@@ -723,7 +710,6 @@ class Game:
         return True
 
     def _maybe_escape(self, f, here):
-        """Побитый флот (< 45% прочности) выходит из боя в соседнюю зону ближе к своему порту."""
         c = self.countries[f.owner]
         hp = sum(s.hp for s in f.ships) / max(1, sum(c.sstats(s.stype)["hp"] for s in f.ships))
         if hp >= 0.45 or not any(self.at_war(f.owner, g.owner) for g in here if g.ships):
@@ -816,7 +802,6 @@ class Game:
         return sum(len(self.by_owner.get(x, ())) for x in self.bloc(t)) + 1
 
     def _cooldown(self, a, b, kind, days=30):
-        """Не чаще раза в days дней на одну страну и один вид запроса."""
         cd = self.__dict__.setdefault("req_cd", {})
         key = (a, b, kind)
         if key in cd and (self.date - cd[key]).days < days:
@@ -853,7 +838,6 @@ class Game:
             self._fix_access((a, b))
 
     def border_provinces(self, a, b):
-        """Провинции b рядом с землёй a (без столицы b)."""
         W, n = self.world, self.world.n_land
         ia, ib = self.countries[a].idx, self.countries[b].idx
         mine = np.nonzero((self.owner == ib) & (self.controller == ib))[0]
@@ -861,12 +845,10 @@ class Game:
         return [int(p) for p in mine if p != cap and any(q < n and self.controller[q] == ia for q, _ in W.nbrs[p])]
 
     def can_give(self, b, p):
-        """Провинцию p страна b может отдать: своя, не оккупирована, не столица."""
         cb = self.countries[b]
         return 0 <= p < self.world.n_land and self.owner[p] == cb.idx and self.controller[p] == cb.idx             and p != cb.capital
 
     def prov_chance(self, a, b, provs):
-        """Шанс, что b отдаст провинции: сильным и друзьям — охотнее; города и чужие глубинки — дороже."""
         if not provs:
             return 0.0
         ratio = self.power(a) / self.power(b)
@@ -877,8 +859,6 @@ class Game:
         return min(0.95, base * max(0.0, 1 - 0.04 * cost) + friend)
 
     def request(self, a, b, kind, amount, provs=None):
-        """a просит у b: 'prov' — провинции (список provs или ближайшие amount), 'mp' — людей (тыс.),
-        'civ' — фабрики. Возвращает (успех, текст)."""
         ca, cb = self.countries[a], self.countries[b]
         if self.at_war(a, b) or cb.overlord:
             return False, "Сейчас просить нельзя"
@@ -938,8 +918,6 @@ class Game:
         return True, text
 
     def sell_arms(self, a, b, utype, n):
-        """a продаёт b n дивизий оружия: заказ встаёт в очередь военных заводов a, b платит при поставке
-        (вдвое дороже обычной цены — выгодно продавцу)."""
         from country import unit_price
         ca, cb = self.countries[a], self.countries[b]
         if self.at_war(a, b) or not ca.has_unit(utype):
@@ -960,7 +938,6 @@ class Game:
         return True, f"{cb.name} заказывает {n} × {LAND[utype]['name'].lower()} — {pay} $ при поставке"
 
     def strike_reach(self, c, p):
-        """Дроны летают недалеко: цель — рядом с нашей землёй."""
         n = self.world.n_land
         return any(q < n and self.controller[q] == c.idx for q, _ in self.world.nbrs[p])
 
@@ -968,7 +945,6 @@ class Game:
         return self.world.w * 0.05 * (1 + c.bonus.get("missile", 0) * 0.5)
 
     def silo_ready(self, c, b):
-        """База b наша, не захвачена и сегодня ещё не стреляла."""
         fired = self.__dict__.setdefault("silo_fired", {})
         return (0 <= b < self.world.n_land and self.silo[b] > 0 and self.owner[b] == c.idx
                 and self.controller[b] == c.idx and fired.get(b) != self.date.date())
@@ -981,8 +957,6 @@ class Game:
         return math.hypot(W.cx[p] - W.cx[b], W.cy[p] - W.cy[b]) <= self.missile_range(c)
 
     def strike(self, tag, kind, p, base=None):
-        """Удар без войск: урон вражеским дивизиям в провинции; ракета по пустой провинции бьёт по заводам.
-        Ракета летит с ракетной базы (base; без неё — с любой готовой базы в радиусе)."""
         c, s, n = self.countries[tag], STRIKE[kind], self.world.n_land
         if not c.has_unit(kind):
             return False, "Сначала изучите технологию"
@@ -1038,7 +1012,6 @@ class Game:
         return True, text
 
     def deliver_arms(self, seller, item):
-        """Готовый экспортный заказ: покупатель получает дивизию, продавец — деньги. True — заказ закрыт."""
         from country import unit_price
         cb = self.countries.get(item["buyer"])
         if cb is None or not cb.alive or self.at_war(seller.tag, cb.tag):
@@ -1056,7 +1029,6 @@ class Game:
         return True
 
     def _ally_gifts(self):
-        """Раз в месяц богатые союзники могут помочь игроку деньгами."""
         me = self.countries.get(self.player)
         if not me or not me.alive:
             return
@@ -1079,13 +1051,10 @@ class Game:
         return True, f"Отправлено {amount} тыс. человек: {cb.name}"
 
     def partners(self, t):
-        """Страны, с которыми у хозяина t личный альянс."""
         b = self.boss(t)
         return {x for pair in self.alliances if b in pair for x in pair if x != b and self.countries[x].alive}
 
     def declare_war(self, a, b, quiet=False, with_allies=True, call_chance=1.0, att_chance=None):
-        """call_chance < 1: союзники по фракции могут отказаться вступать (сценарные войны зовут всех).
-        att_chance — отдельный шанс для союзников нападающего (игрок зовёт их сам кнопкой)."""
         if a == b or self.allied(a, b) or self.at_war(a, b) or self.countries[a].overlord:
             return False
         refused, ask, joined = [], False, []
@@ -1152,11 +1121,9 @@ class Game:
 
     @property
     def helpers(self):
-        """(помощник, враг) -> лидер войны: земли, взятые помощником у этого врага, получает лидер."""
         return self.__dict__.setdefault("_helpers", {})
 
     def help_ally(self, me, enemy, ally):
-        """Вступить в войну союзника: воюем с врагом, а трофеи отдаём союзнику."""
         if not self.countries[ally].alive or not self.at_war(ally, enemy):
             return False
         if self.declare_war(me, enemy, with_allies=False):
@@ -1166,7 +1133,6 @@ class Game:
         return False
 
     def call_allies(self, a, enemy):
-        """Позвать союзников в свою войну. Согласились — воюют, а захваченное ими достаётся a."""
         if not self.at_war(a, enemy):
             return False, "Сначала нужна война"
         pals = self.partners(a)
@@ -1205,7 +1171,6 @@ class Game:
         return bool(joined), text
 
     def make_peace(self, a, b):
-        """Мир заключают хозяева — их марионетки выходят из войны вместе с ними."""
         for x in self.bloc(a):
             for y in self.bloc(b):
                 if self.at_war(x, y):
@@ -1229,7 +1194,6 @@ class Game:
         self._fix_access((a, b))
 
     def _fix_access(self, tags):
-        """Дивизии, оказавшиеся там, куда больше нельзя, останавливаются и уходят домой."""
         for t in tags:
             for d in list(self.divisions.values()):
                 if d.owner == t:
@@ -1251,7 +1215,6 @@ class Game:
             d.path = []
 
     def war_score(self, tag):
-        """Доля своих победных очков, которые страна ещё контролирует."""
         c = self.countries[tag]
         own = (self.owner == c.idx) & self.core
         if not own.any():
@@ -1430,7 +1393,6 @@ class Game:
         self.fought.clear()
 
     def add_country(self, name, color):
-        """Новая страна для редактора: без земли, техника как у малых стран эпохи."""
         k = 1
         while f"X{k:02d}" in self.countries:
             k += 1
@@ -1446,7 +1408,6 @@ class Game:
         return tag
 
     def paint(self, provs, tag):
-        """Отдать провинции стране (до начала партии)."""
         c = self.countries[tag]
         provs = [p for p in provs if 0 <= p < self.world.n_land and self.owner[p] != c.idx]
         if provs:
@@ -1461,7 +1422,6 @@ class Game:
         self._diplo_changed()
 
     def finalize_custom(self):
-        """После редактора: страны без земли исчезают, столицы и армии — по новым границам."""
         W = self.world
         for d in list(self.divisions.values()):
             if d.prov < W.n_land and self.owner[d.prov] != self.countries[d.owner].idx:
@@ -1508,7 +1468,6 @@ class Game:
         self.dirty_all = True
 
     def _economy(self):
-        """Доход: фабрики, города и победные очки. Расход: содержание армии и флота."""
         n = len(self.tags)
         ctrl = self.controller
         occ = np.where(self.owner == ctrl, 1.0, 0.3)
@@ -1527,8 +1486,6 @@ class Game:
             c.manpower += CITY_MP * city[c.idx]
 
     def _move_capital(self, c):
-        """Столица захвачена: правительство бежит в другой город, но страна слабеет. Нет городов
-        или уже бежали дважды — False (капитуляция)."""
         if c.cap_moves >= MAX_CAP_MOVES:
             return False
         W = self.world
@@ -1564,7 +1521,6 @@ class Game:
         return True
 
     def _newsworthy(self, *tags):
-        """В новости попадает то, что касается игрока, его врагов или великих держав."""
         if not self.player:
             return False
         me = self.player
@@ -1578,8 +1534,6 @@ class Game:
                 self.news.remove(n)
 
     def answer_news(self, action, item=None):
-        """Ответ игрока на новость с выбором (историческое событие). item — на какую новость отвечаем
-        (два клика за кадр не должны ответить на следующую)."""
         if not self.news or (item is not None and self.news[0] is not item):
             return
         self.news.pop(0)
@@ -1597,15 +1551,12 @@ class Game:
             self.declare_war(a, b, with_allies=(kind == "war"))
 
     def _dmult(self, tag, vs):
-        """Сложность меняет только бои с участием игрока; ИИ против ИИ — честно."""
         _, mp, ma = DIFFICULTY.get(self.difficulty, DIFFICULTY["normal"])
         if tag == self.player:
             return mp
         return ma if vs == self.player else 1.0
 
     def visible(self):
-        """Хардкор: какие провинции/морские зоны видит игрок (своя и союзная земля, войска, флоты и соседи).
-        На других сложностях — None (видно всё)."""
         if self.difficulty != "hardcore" or not self.player:
             return None
         if self._vis_hour == self.hour and self._vis is not None:
@@ -1627,7 +1578,6 @@ class Game:
         return vis
 
     def friends(self):
-        """Игрок, его фракция, марионетки и личные союзники — их войска видно всегда."""
         if self.__dict__.get("_friends_hour") != self.hour:
             self._friends = {t for t, c in self.countries.items() if c.alive and self.allied(self.player, t)}
             self._friends.add(self.player)
@@ -1639,14 +1589,12 @@ class Game:
         return vis is None or bool(vis[prov]) or self.allied(self.player, owner)
 
     def plan_toggle(self, p):
-        """Добавить/убрать цель плана. Цель — чужая (не союзная) провинция."""
         if not (0 <= p < self.world.n_land) or self.allied(self.player, self.ctag(p)):
             return False
         self.plan["targets"] ^= {p}
         return True
 
     def plan_zone(self, poly):
-        """Обведённая мышью зона (точки карты): все чужие провинции внутри — цели плана."""
         W, n = self.world, self.world.n_land
         x, y = W.cx[:n], W.cy[:n]
         inside = np.zeros(n, dtype=bool)
@@ -1660,7 +1608,6 @@ class Game:
         return added
 
     def disband_factions(self):
-        """Режим «каждый сам за себя»: фракций нет, вступать некуда; стартовые войны — только один на один."""
         for c in self.countries.values():
             c.faction = None
         self.factions = {}
@@ -1773,7 +1720,6 @@ class Game:
         return True
 
     def order(self, c, lst, item, price):
-        """Заказ дивизии/корабля игроком: платим сразу (видно, куда ушли деньги)."""
         if c.money < price:
             return False
         c.money -= price
@@ -1828,7 +1774,6 @@ class Game:
 
     @staticmethod
     def load(world, name="save"):
-        """Загружаем только собственные сохранения игры из папки saves/."""
         path = os.path.join(SAVES, name + ".sav")
         if not os.path.exists(path):
             return None

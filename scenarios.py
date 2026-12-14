@@ -1,5 +1,3 @@
-"""Режимы: 1914, 1939, 2026. Границы — упрощённые: колонии и союзы склеены по странам Natural Earth."""
-
 BRIT_COLONIES = ["IND", "PAK", "BGD", "MMR", "LKA", "EGY", "SDN", "SDS", "KEN", "UGA", "NGA", "GHA", "SLE", "GMB",
                  "MYS", "SGP", "BRN", "ZWE", "ZMB", "MWI", "BWA", "LSO", "SWZ", "SOL", "KWT", "QAT", "BHR", "ARE",
                  "CYP", "CYN", "MLT", "BLZ", "GUY", "JAM", "BHS", "TTO", "FJI", "SLB"]

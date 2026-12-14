@@ -1,4 +1,3 @@
-"""ИИ стран: экономика, фронт, десанты, флот."""
 from collections import deque
 
 import numpy as np
@@ -23,7 +22,6 @@ def daily(game):
 
 
 def diplomacy(game):
-    """Раз в месяц: проигрывающие зовут союзников, затяжные войны кончаются миром, слабый просит игрока о мире."""
     rng = game.rng
     for c in list(game.countries.values()):
         if not c.alive or c.tag == game.player or c.overlord or not game.enemies[c.tag]:
@@ -53,7 +51,6 @@ def diplomacy(game):
 
 
 def hourly(game):
-    """Страны думают раз в сутки, но каждая в свой час — чтобы смена дня не подтормаживала игру."""
     day = (game.date - game.start_date).days
     slot = game.hour % 24
     for c in list(game.countries.values()):
@@ -74,7 +71,6 @@ def hourly(game):
 
 
 def strikes(game, c):
-    """Раз в день по возможности: ракета по скоплению врага, дроны — по фронту."""
     n = game.world.n_land
     targets = [d.prov for t in game.enemies[c.tag] for d in game.by_owner.get(t, ())
                if d.prov < n and game.at_war(c.tag, game.ctag(d.prov))]
@@ -163,9 +159,6 @@ def frontline(game, c, own_only=False):
 
 
 def route_to(game, c, movers, sources, limit=1500, max_retries=3):
-    """Каждая дивизия идёт к ближайшей ещё не занятой цели (по своей/союзной земле).
-    Одна общая волна от всех дивизий сразу: каждая клетка достаётся ближайшей дивизии — это в десятки раз
-    быстрее, чем отдельный поиск для каждой. Кого волна соседей заперла — ищет отдельно (не больше 3)."""
     W = game.world
     n = W.n_land
     ctrl = game.controller
@@ -289,8 +282,6 @@ def military(game, c, day, invasions=True):
 
 
 def defend_capital(game, c, idle, radius=3):
-    """Главная цель на войне — не отдать столицу: гарнизон в ней всегда, а если враг близко —
-    стягиваем к ней ближайшие свободные дивизии. Возвращает дивизии, которые остались свободны."""
     W = game.world
     n = W.n_land
     cap = c.capital

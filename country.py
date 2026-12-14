@@ -1,4 +1,3 @@
-"""Страна: экономика, исследования, очереди производства и строительства."""
 from techs import TECHS, research_days
 from units import LAND, NAVAL, land_stats, ship_stats
 

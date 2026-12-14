@@ -1,4 +1,3 @@
-"""Загрузка готовой карты провинций и поиск пути."""
 import heapq
 import json
 import math
@@ -44,7 +43,6 @@ class WorldMap:
             self.coastal[p] = bool(s)
 
     def _terrain(self):
-        """0 равнина, 1 холмы, 2 горы — по теневому рельефу (data/relief.npz). Нет файла — всё равнина."""
         out = np.zeros(self.n_land, dtype=np.int8)
         try:
             rel = np.load(os.path.join(DATA, "relief.npz"))["relief"]
@@ -80,7 +78,6 @@ class WorldMap:
         return -1
 
     def path(self, start, goal, passable, sea_cost=4.0):
-        """A* по провинциям. passable(p) решает, можно ли войти в p."""
         if start == goal:
             return []
         lat0, lon0 = math.radians(self.lat[goal]), self.lon[goal]

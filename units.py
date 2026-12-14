@@ -1,5 +1,3 @@
-"""Типы дивизий и кораблей, сами дивизии и флоты."""
-
 LAND = {
     "infantry": dict(name="Пехотная", short="ПЕХ", cost=80, mp=10, sa=12, ha=2, df=22, armor=0, pierce=4,
                      hard=0.0, hp=100, org=60, speed=4.0, boost=["inf"]),
@@ -73,7 +71,6 @@ RANKS = [(0, "Новобранцы", 0.0), (48, "Обстрелянные", 0.08
 
 
 def rank(xp):
-    """Номер звания 0–3."""
     return sum(1 for need, _, _ in RANKS[1:] if xp >= need)
 
 

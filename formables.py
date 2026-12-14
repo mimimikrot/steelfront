@@ -1,4 +1,3 @@
-"""Формирование наций: захватите нужные земли — и страна станет империей (новое имя, бонусы, земли — ваши)."""
 import numpy as np
 
 FORMABLES = {
@@ -30,7 +29,6 @@ NEED = 0.9
 
 
 def _ne(world):
-    """Тег страны карты (Natural Earth) для каждой провинции суши."""
     ne = getattr(world, "_ne_tags", None)
     if ne is None:
         tags = np.array([c["tag"] for c in world.countries])
@@ -50,7 +48,6 @@ def formed(game):
 
 
 def available(game, tag):
-    """Что может сформировать страна (ещё не сформировано никем)."""
     done = formed(game)
     return [f for f, v in FORMABLES.items() if tag in v[1] and f not in done]
 
@@ -93,7 +90,6 @@ def form(game, tag, fid):
 
 
 def daily(game):
-    """Раз в месяц: ИИ формирует нации, игроку подсказываем, когда можно."""
     if game.date.day != 1:
         return
     for c in game.countries.values():

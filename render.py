@@ -1,4 +1,3 @@
-"""Отрисовка карты: политическая заливка, границы, подписи, города, дивизии, флоты."""
 import math
 import os
 from collections import deque
@@ -20,7 +19,6 @@ SEA_RELIEF = 0.9
 
 
 def _shift_diff(a):
-    """Пиксели, у которых сосед справа или снизу отличается."""
     e = np.zeros(a.shape, dtype=bool)
     e[:-1, :] |= a[:-1, :] != a[1:, :]
     e[:, :-1] |= a[:, :-1] != a[:, 1:]
@@ -85,7 +83,6 @@ class MapRenderer:
         self.cities = sorted(([p, c] for p, c in world.cities.items()), key=lambda pc: -pc[1]["pop"])
 
     def _load_relief(self):
-        """Теневой рельеф Natural Earth (python fetch_assets.py relief). Нет файла — None."""
         try:
             z = np.load(os.path.join(DATA, "relief.npz"))
             rel = {k: z[k] for k in z.files if z[k].shape == self.land.shape}
@@ -121,7 +118,6 @@ class MapRenderer:
         return lut[g.controller], lut[g.owner], g.controller != g.owner
 
     def _paint(self, x0, y0, x1, y1, ctrl_c, own_c, occ, owner_idx):
-        """Перерисовать прямоугольник карты — по тем же формулам, что и полная перерисовка."""
         li, lp_all, stripe, a, b, sea, pos = self._full_static()
         x0e, y0e = max(0, x0 - 1), max(0, y0 - 1)
         x1e, y1e = min(self.world.w, x1 + 1), min(self.world.h, y1 + 1)
@@ -148,8 +144,6 @@ class MapRenderer:
         return out
 
     def _full_static(self):
-        """Всё, что не зависит от владельцев: пиксели суши, яркость рельефа, затемнение берегов и границ провинций.
-        Считается один раз (и при переключении рельефа) — полная перерисовка тогда в ~10 раз быстрее."""
         key = (GFX["relief"], self.shade is not None)
         if getattr(self, "_fs_key", None) == key:
             return self._fs
@@ -363,7 +357,6 @@ class MapRenderer:
             self._draw_booms(screen)
 
     def _draw_booms(self, screen):
-        """Ракета падает сверху и взрывается; дроны — несколько маленьких вспышек."""
         now = pygame.time.get_ticks() / 1000
         self.booms = [b for b in self.booms if now - b[3] < 1.6]
         for x, y, kind, t0 in self.booms:
@@ -392,7 +385,6 @@ class MapRenderer:
     FLOW_MAX = 60
 
     def _start_flows(self, g):
-        """До перекраски запоминаем, как провинция выглядела; новый цвет потом «натекает» со стороны атакующего."""
         caps = getattr(g, "captures", None)
         if not caps:
             return
@@ -466,7 +458,6 @@ class MapRenderer:
         screen.blit(pygame.transform.scale(s, (tw, th)), (sx, sy))
 
     def draw_regions(self, screen, provs, color, alpha=90):
-        """Подсветка многих провинций: только видимые на экране, заготовки кэшируются отдельно."""
         vw, vh = self.view_size
         bb = self.world.bbox
         cache = self.__dict__.setdefault("_region_cache", {})
@@ -621,7 +612,6 @@ class MapRenderer:
         return w, int(w * 0.72)
 
     def hidden(self, game):
-        """Функция «эта чужая дивизия/флот скрыты туманом?» (хардкор)."""
         fog = self.fog
         if fog is None or not game.player:
             return lambda owner, prov: False
@@ -693,7 +683,6 @@ class MapRenderer:
 
     @staticmethod
     def _burst(screen, x, y, seed):
-        """Мигающий «взрыв» на месте боя."""
         t = (pygame.time.get_ticks() + seed * 7) % 700 / 700.0
         rad = 5 + 9 * t
         pts = []

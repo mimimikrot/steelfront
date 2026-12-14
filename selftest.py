@@ -1,4 +1,3 @@
-"""Самопроверка ядра без окна: python selftest.py"""
 import os
 import time
 

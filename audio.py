@@ -1,5 +1,3 @@
-"""Музыка и звуки. Марши синтезируются numpy при первом запуске и сохраняются в assets/music/*.wav
-(свои мелодии, без чужих записей). Если звуковой карты нет — всё тихо отключается."""
 import os
 import wave
 
@@ -73,7 +71,6 @@ def _strings(m, dur):
 
 
 def _reverb(x):
-    """Простой «зал»: несколько гребенчатых фильтров с обратной связью."""
     out = np.zeros_like(x)
     for d, g in ((1557, 0.8), (1617, 0.78), (1491, 0.79), (1422, 0.77), (2003, 0.7)):
         y = x.copy()
@@ -188,7 +185,6 @@ EXTS = (".ogg", ".mp3", ".wav", ".flac")
 
 
 def custom_tracks():
-    """Свои треки игрока из assets/music/custom (ogg/mp3/wav/flac)."""
     try:
         return sorted(os.path.join(CUSTOM_DIR, f) for f in os.listdir(CUSTOM_DIR) if f.lower().endswith(EXTS))
     except OSError:
@@ -202,8 +198,6 @@ def _play_file(path, loops):
 
 
 def play_music(name):
-    """Меню: трек с 'menu' в имени (или первый). Игра: случайные треки по очереди.
-    Без своих файлов музыка не играет (синтезатор звучал плохо)."""
     if not _ready() or _state["track"] == name:
         return
     tracks = custom_tracks()
@@ -228,7 +222,6 @@ def _next_war():
 
 
 def update():
-    """Каждый кадр: в игре по окончании трека включаем следующий."""
     if _state["ok"] and _state["track"] == "war" and not pygame.mixer.music.get_busy():
         try:
             _next_war()

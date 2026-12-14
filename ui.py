@@ -1,4 +1,3 @@
-"""Элементы интерфейса: шрифты, текст, яркие «игровые» кнопки и панели, настоящие флаги, картинки."""
 import os
 import zlib
 
@@ -58,7 +57,6 @@ def wrap(text, size, width, bold=False):
 
 
 def image(rel, size=None, alpha=False):
-    """Картинка из assets/ (кэшируется). None, если файла нет."""
     key = (rel, size, alpha)
     if key in _images:
         return _images[key]
@@ -122,7 +120,6 @@ def _flag_surface(tag, w, h):
 
 
 def flag(surf, rect, color, tag):
-    """Настоящий флаг страны (assets/flags), иначе — условный узор в её цвете."""
     rect = pygame.Rect(rect)
     img = _flag_surface(tag, rect.w, rect.h)
     if img is not None:
@@ -152,7 +149,6 @@ def flag(surf, rect, color, tag):
 
 
 def chunky(surf, rect, color, radius=10, depth=4, outline=(12, 16, 28)):
-    """Объёмная «игровая» плашка: светлый верх, тёмный низ-подложка, обводка."""
     rect = pygame.Rect(rect)
     pygame.draw.rect(surf, _shade(color, 0.55), rect.move(0, depth), border_radius=radius)
     pygame.draw.rect(surf, color, rect, border_radius=radius)
@@ -214,7 +210,6 @@ _rounded = {}
 
 
 def cover(img, size):
-    """Масштаб с сохранением пропорций и обрезкой по центру — без растягивания."""
     w, h = size
     k = max(w / img.get_width(), h / img.get_height())
     sw, sh = max(w, round(img.get_width() * k)), max(h, round(img.get_height() * k))
@@ -240,7 +235,6 @@ _leader_names = None
 
 
 def leader(tag):
-    """(картинка 'leaders/<режим>_<тег>.jpg' или None, имя или '')."""
     global _leader_names
     if _leader_names is None:
         try:
@@ -256,7 +250,6 @@ def leader(tag):
 
 
 def draw_leader(surf, rect, tag):
-    """Портрет лидера с подписью; False, если портрета нет."""
     rect = pygame.Rect(rect)
     rel, name = leader(tag)
     if rounded_picture(rel, rect.size) is None:
@@ -272,7 +265,6 @@ def draw_leader(surf, rect, tag):
 
 
 def card_picture(surf, rect, rel):
-    """Фото со скруглёнными углами; если фото нет — тёмная плашка."""
     rect = pygame.Rect(rect)
     pic = rounded_picture(rel, rect.size)
     if pic is None:

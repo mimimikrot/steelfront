@@ -1,4 +1,3 @@
-"""IT STEP ACADEMY FRONT — запуск: python main.py"""
 import os
 import sys
 
@@ -38,7 +37,6 @@ class App:
         save_gfx()
 
     def restart(self):
-        """Новое разрешение применяется только при запуске окна — перезапускаем игру."""
         import subprocess
         subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=os.path.dirname(os.path.abspath(__file__)))
         self.quit()

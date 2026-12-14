@@ -1,5 +1,3 @@
-"""Генералы: командуют группой дивизий и дают им бонусы. С опытом растёт уровень (1–5)."""
-
 TRAITS = {
     "attack": ("Мастер наступления", "+20% к атаке"),
     "defense": ("Стальная оборона", "+20% к защите"),
@@ -60,7 +58,6 @@ def _new(game, c, skill):
 
 
 def make(game):
-    """Стартовые генералы: у великих держав 4, у крупных армий 2, у остальных 1."""
     majors = set(game.sc["majors"])
     for c in game.countries.values():
         n_div = len(game.by_owner.get(c.tag, ()))
@@ -91,7 +88,6 @@ def hire(game, c):
 
 
 def assign(game, gid, div_ids):
-    """Отдать дивизии генералу (сколько влезет). Возвращает число назначенных."""
     g = game.generals.get(gid)
     if not g:
         return 0
@@ -115,7 +111,6 @@ def release(game, gid):
 
 
 def auto_assign(game, c):
-    """ИИ: генералы забирают дивизии без командира."""
     gens = of_country(game, c.tag)
     if not gens:
         return
@@ -133,7 +128,6 @@ def get(game, d):
 
 
 def traits(g):
-    """Главное умение + выученные на 3-м и 5-м уровне."""
     return [g["trait"]] + g.get("extra", [])
 
 

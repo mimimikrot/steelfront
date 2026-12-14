@@ -1,4 +1,3 @@
-"""Сборка карты провинций из Natural Earth. Запускается один раз, результат кэшируется в data/."""
 import json
 import math
 import os
@@ -38,7 +37,6 @@ def unproject(x, y):
 
 
 def row_km2():
-    """Площадь одного пикселя (км²) для каждой строки карты."""
     _, lat = unproject(0, np.arange(MAP_H) + 0.5)
     phi = np.radians(lat)
     return (2 * np.pi * R_EARTH * np.cos(phi) / MAP_W) * (R_EARTH * np.cos(0.8 * phi) / SCALE)
@@ -72,7 +70,6 @@ def _shoelace(pts):
 
 
 def _assign(points_xy, region, seeds_xy, seed_region):
-    """Ближайшее зерно в том же регионе: регион кладём третьей координатой, далеко друг от друга."""
     big = 1e6
     tree = cKDTree(np.column_stack([seeds_xy, seed_region * big]))
     _, idx = tree.query(np.column_stack([points_xy, region * big]), k=1, workers=-1)
@@ -106,8 +103,6 @@ def _read_cities():
 
 
 def _carve_cities(cities, region, lx, ly, land_idx):
-    """Большие города и столицы — отдельные маленькие провинции (круг радиусом CITY_TILE_R)
-    внутри своей провинции. Возвращает новые номера и первый номер плитки."""
     r = CITY_TILE_R
     li = np.full(region.shape, -1, dtype=np.int64)
     li[lx, ly] = land_idx

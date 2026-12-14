@@ -1,5 +1,3 @@
-"""Скачивает реальные флаги (flagcdn.com, Wikimedia Commons) и фото техники (Википедия).
-Запускается один раз: python fetch_assets.py. Всё проходит через PIL и сохраняется в assets/."""
 import io
 import json
 import os
@@ -295,7 +293,6 @@ OB_URL = "https://naciscdn.org/naturalearth/50m/raster/OB_50M.zip"
 
 
 def relief():
-    """Теневой рельеф суши и морского дна Natural Earth → data/relief.npz в проекции карты игры."""
     import numpy as np
     from settings import DATA
     land, sea = _reproject(SR_URL), _reproject(OB_URL)

@@ -1,4 +1,3 @@
-"""Экраны: загрузка, главное меню, выбор эпохи, выбор страны, игра."""
 import math
 import random
 import threading
@@ -211,7 +210,6 @@ def toggle_gfx(app, key):
 
 
 class SettingsScreen(Screen):
-    """Графика и звук. Разрешение — это размер, в котором рисуется игра: «как у экрана» = самая чёткая картинка."""
 
     def __init__(self, app, back):
         super().__init__(app)
@@ -538,7 +536,6 @@ class CountrySelect(Screen):
 
 
 class CustomEditor(Screen):
-    """Режим «Свой мир»: берём карту эпохи и перекрашиваем провинции как хотим, создаём свои страны."""
     PANEL_W = 420
 
     def __init__(self, app, mode="modern"):
@@ -1062,7 +1059,6 @@ class GameScreen(Screen):
         self.confirm_war = max(0.0, self.confirm_war - dt)
 
     def _sync_fog(self):
-        """Хардкор: перекрасить провинции, видимость которых изменилась."""
         g, r = self.game, self.app.renderer
         if self._fog_hour == g.hour and (r.fog is None) == (g.difficulty != "hardcore"):
             return
@@ -1090,7 +1086,6 @@ class GameScreen(Screen):
             self._toast("Обведите мышью зону — все провинции внутри станут целями", C_GOLD)
 
     def _plan_stroke(self, pts):
-        """Нарисованная мышью стрелка: все чужие провинции под ней становятся целями плана."""
         g, r = self.game, self.app.renderer
         W = g.world
         added = 0
@@ -1321,7 +1316,6 @@ class GameScreen(Screen):
             self._quick(s)
 
     def _quick(self, s):
-        """Быстрые настройки прямо в игре — без выхода в меню."""
         rows = [("Рельеф", "relief"), ("Плавная карта", "smooth"), ("Названия стран", "labels"),
                 ("Города", "cities"), ("Взрывы", "effects"), ("Звук кнопок", "sound")]
         rect = pygame.Rect(SCREEN_W - 340, TOP_H + 118, 330, 104 + len(rows) * 38 + 96)
@@ -1440,7 +1434,6 @@ class GameScreen(Screen):
             self._tech_card(s, hov[0], hov[1], c, rb)
 
     def _tech_card(self, s, t, anchor, c, rb):
-        """Большая карточка технологии: фото, простое объяснение, что даёт."""
         g = self.game
         w, h = 360, 400
         x = anchor.right + 8 if anchor.right + 8 + w < SCREEN_W else anchor.x - w - 8
@@ -1857,7 +1850,6 @@ class GameScreen(Screen):
         return str(len(g.by_owner.get(t, ())))
 
     def _requests(self, s, rect, y, c, tc):
-        """Альянс и запросы: провинции, люди, фабрики."""
         g = self.game
         x = rect.x + 16
         if frozenset((c.tag, tc.tag)) in g.alliances:
@@ -2127,7 +2119,6 @@ class GameScreen(Screen):
             self.btn(s, (rect.x + 30, rect.y + 60 + i * 64, rect.w - 60, 50), t, cb, modal=True, size=18)
 
     def _news(self, s):
-        """Новость «как в HOI»: газетный заголовок, флаг и портрет, выбор (если есть)."""
         g = self.game
         item = g.news[0]
         ov = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
