@@ -98,7 +98,7 @@ def daily(game):
         for fid in available(game, c.tag):
             if not can_form(game, c.tag, fid):
                 continue
-            if c.tag == game.player:
+            if game.human(c.tag):
                 game.notify(c.tag, f"Можно сформировать «{FORMABLES[fid][0]}»! Вкладка «Нации» (J)", (255, 204, 64))
             else:
                 form(game, c.tag, fid)

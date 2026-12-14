@@ -433,6 +433,142 @@ def test_render_headless():
     assert pol not in r.flows
 
 
+def test_net_lan():
+    import threading
+    import generals
+    import net
+    from techs import TECHS
+    g = Game(W, "ww2", seed=3)
+    g.player = "DEU"
+    srv = net.Server("test")
+    stop = threading.Event()
+
+    def pump():
+        while not stop.is_set():
+            srv.tick(g, True, 2)
+            time.sleep(0.02)
+    try:
+        threading.Thread(target=pump, daemon=True).start()
+        cl = net.Client("127.0.0.1", net.GAME_PORT)
+        snap = net.load_snapshot(cl.first)
+        assert snap.player == "DEU" and len(snap.owner) == W.n_land
+        stop.set()
+        time.sleep(0.1)
+        cl.join("FRA")
+        snap.world, snap.player = W, "FRA"
+        fra = snap.countries["FRA"]
+        d = next(x for x in snap.divisions.values() if x.owner == "FRA" and x.prov < W.n_land)
+        target = next(p for p in range(W.n_land) if snap.owner[p] == fra.idx and p != d.prov and not snap.prov_units[p])
+        money = g.countries["FRA"].money
+        cl.call(snap.order_move, ([d.id], target), {}, snap)
+        cl.call(snap.order, (fra, fra.production, {"utype": "inf", "progress": 0.0}, 10), {}, snap)
+        cl.call(fra.start_research, (next(t for t in TECHS if fra.can_research(t)),), {}, snap)
+        cl.call(generals.hire, (snap, fra), {}, snap)
+        cl.call(snap.cancel, (fra, fra.production, {"utype": "inf", "progress": 0.0, "paid": 10}), {}, snap)
+        deadline = time.time() + 3
+        while time.time() < deadline and (not g.divisions[d.id].path or not g.countries["FRA"].research):
+            srv.tick(g, True, 2)
+            time.sleep(0.02)
+        assert g.humans == {"FRA"}
+        assert g.divisions[d.id].path, "приказ гостя не дошёл"
+        assert g.countries["FRA"].research
+        assert not g.countries["FRA"].production and g.countries["FRA"].money <= money, "отмена заказа не дошла"
+        net.apply_call(g, b'{"t": ["g"], "f": "save", "a": [], "k": {}}')
+        try:
+            net.SafeUnpickler(net.io.BytesIO(net.pickle.dumps(os.system))).load()
+            assert False, "небезопасный снимок распакован"
+        except net.pickle.UnpicklingError:
+            pass
+        cl.close()
+        deadline = time.time() + 3
+        while time.time() < deadline and g.humans:
+            srv.tick(g, True, 2)
+            time.sleep(0.02)
+        assert not g.humans, "ушедший гость остался человеком"
+    finally:
+        stop.set()
+        srv.close()
+
+
+def test_human_offers_and_guest_fog():
+    g = Game(W, "ww2", seed=5)
+    g.player, g.humans = "FRA", frozenset({"RUS"})
+    fra, sov = g.countries["FRA"], g.countries["RUS"]
+    sov.money, fra.money = 1000.0, 0.0
+    ok, _ = g.request("FRA", "RUS", "money", 300)
+    assert ok and fra.money == 0 and len(g.offers) == 1, "живому игроку решает бот"
+    assert not g.request("FRA", "RUS", "money", 300)[0], "дубль предложения"
+    assert g.inbox["RUS"], "гость не получил уведомление"
+    assert not g.answer_offer("FRA", g.offers[0]["id"], True)[0], "ответил не тот игрок"
+    assert g.answer_offer("RUS", g.offers[0]["id"], True)[0]
+    assert fra.money == 300 and sov.money == 700 and not g.offers
+    n_sov = len(g.by_owner["RUS"])
+    assert g.gift("RUS", "FRA", "div", 2)[0]
+    assert len(g.by_owner["RUS"]) == n_sov - 2
+    g.request("RUS", "FRA", "mp", 10)
+    g.answer_offer("FRA", g.offers[0]["id"], False)
+    assert not g.offers and fra.manpower >= 10
+    assert g.propose_alliance("FRA", "RUS")[0] and not g.allied("FRA", "RUS")
+    g.answer_offer("RUS", g.offers[-1]["id"], True)
+    assert g.allied("FRA", "RUS")
+    g.difficulty = "hardcore"
+    g.player, g.humans = "RUS", frozenset({"FRA"})
+    g.__dict__.pop("_friends_hour", None)
+    g._vis_hour = -1
+    vis = g.visible()
+    assert all(vis[d.prov] for d in g.by_owner["RUS"]), "гость не видит свои дивизии"
+
+
+def test_stack_front_guest_plan():
+    import numpy as np
+    import net
+    g = Game(W, "ww2", seed=7)
+    g.player, g.humans, g.auto_front = "DEU", frozenset({"FRA"}), False
+    deu = g.countries["DEU"]
+    ids = [d.id for d in g.by_owner["DEU"] if d.prov < W.n_land][:6]
+    goal = deu.capital
+    assert g.order_move(ids, goal) == len(ids)
+    for _ in range(24 * 30):
+        g.step_hour()
+        if all(g.divisions[i].prov == goal for i in ids if i in g.divisions):
+            break
+    assert sum(1 for i in g.prov_units[goal] if g.divisions[i].owner == "DEU") >= 2, "дивизии не встали стеком"
+    if not g.at_war("DEU", "POL"):
+        g.declare_war("DEU", "POL")
+    all_ids = [d.id for d in g.by_owner["DEU"] if d.prov < W.n_land][:20]
+    assert g.order_front(all_ids, "POL") > 0, "фронт не построен"
+    pol = g.countries["POL"].idx
+    ends = {g.divisions[i].path[-1] for i in all_ids if g.divisions[i].path}
+    assert len(ends) > 3 and all(any(g.controller[q] == pol for q, _ in W.nbrs[p] if q < W.n_land) for p in ends)
+    fra = g.countries["FRA"]
+    fids = [d.id for d in g.by_owner["FRA"]][:5]
+    target = [np.int64(p) for p in range(W.n_land) if g.controller[p] == g.countries["DEU"].idx][:3]
+    tgt = [p.item() for p in target]
+    snap = g
+    for fn, args in ((g.plan_add, (target, None, "FRA")), (g.plan_set_divs, (fids, "FRA")),
+                     (g.plan_control, ("FRA", "start"))):
+        net.apply_call(g, net.encode_call(fn, args, {}, snap), "FRA")
+    assert g.plan_of("FRA")["targets"] == set(tgt) and g.plan_of("FRA")["active"]
+    assert not g.plan["targets"], "план гостя попал в план хоста"
+    g.declare_war("FRA", "DEU")
+    g._run_plan()
+    assert any(g.divisions[i].path for i in fids if i in g.divisions), "план гостя не двинул дивизии"
+
+
+def test_captured_land_stays_after_peace():
+    g = Game(W, "ww2", seed=9)
+    g.player = "DEU"
+    deu, pol = g.countries["DEU"], g.countries["POL"]
+    if not g.at_war("DEU", "POL"):
+        g.declare_war("DEU", "POL")
+    p = next(q for q in range(W.n_land) if g.owner[q] == pol.idx and q != pol.capital)
+    g._capture(p, "DEU")
+    assert g.controller[p] == deu.idx and g.owner[p] == pol.idx
+    g.make_peace("DEU", "POL")
+    assert g.owner[p] == deu.idx and g.controller[p] == deu.idx, "захваченное вернулось при мире"
+    assert g.owner[pol.capital] == pol.idx
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

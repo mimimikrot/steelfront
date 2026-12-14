@@ -102,6 +102,9 @@ class Country:
         return (tid not in self.techs and all(r[0] != tid for r in self.research)
                 and (t["req"] is None or t["req"] in self.techs))
 
+    def stop_research(self, tid):
+        self.research = [r for r in self.research if r[0] != tid]
+
     def start_research(self, tid):
         if len(self.research) < self.slots and self.can_research(tid):
             self.research.append([tid, 0.0])

@@ -45,7 +45,7 @@ class Game:
     captures = ()
     strikes = ()
     difficulty = "normal"
-    plan = None
+    humans = frozenset()
     _vis_hour, _vis = -1, None
     def __init__(self, world, mode, seed=None):
         self.world = world
@@ -67,7 +67,7 @@ class Game:
         self.factions = {}
         self.alliances = set()
         self.generals = {}
-        self.plan = {"targets": set(), "divs": set(), "active": False, "arrows": []}
+        self.plans = {}
         self.events = list(self.sc["events"])
         self.news = []
         self.next_id = 1
@@ -308,6 +308,10 @@ class Game:
     def notify(self, tag, text, color=(220, 220, 220)):
         if tag is None or tag == self.player or (self.player and tag in self.enemies.get(self.player, ())):
             self.messages.append((self.date, text, color))
+        for t in (self.humans if tag is None else (tag,) if tag in self.humans else ()):
+            self.msg_seq = self.__dict__.get("msg_seq", 0) + 1
+            self.__dict__.setdefault("inbox", {}).setdefault(t, deque(maxlen=40)).append(
+                (self.msg_seq, self.date, text, color))
 
     def ctag(self, p):
         return self.tags[self.controller[p]]
@@ -414,7 +418,7 @@ class Game:
             p = min(own, key=lambda q: (self.world.lon[q] - self.world.lon[start]) ** 2
                     + (self.world.lat[q] - self.world.lat[start]) ** 2)
         self._new_division(c, utype, p)
-        if c.tag == self.player:
+        if self.human(c.tag):
             self.notify(c.tag, f"Сформирована {LAND[utype]['name'].lower()} дивизия", (150, 220, 150))
         return True
 
@@ -424,33 +428,7 @@ class Game:
         if not ds:
             return 0
         tag = ds[0].owner
-        hostile = target < W.n_land and (self.at_war(tag, self.ctag(target)) or self.enemy_in(target, tag))
-        taken = set()
-        ok = 0
-        for d in ds:
-            goal = target
-            if not hostile and target < W.n_land:
-                goal = self._free_goal(target, tag, d.id, taken)
-                if goal is None:
-                    continue
-            taken.add(goal)
-            if self.set_path(d, goal):
-                ok += 1
-        return ok
-
-    def _free_goal(self, target, tag, did, taken, limit=300):
-        W = self.world
-        seen, q = {target}, deque([target])
-        while q and len(seen) < limit:
-            p = q.popleft()
-            if p not in taken and self.can_enter(tag, p) and not self.at_war(tag, self.ctag(p)):
-                if not [i for i in self.prov_units.get(p, ()) if i != did and not self.divisions[i].path]:
-                    return p
-            for r, _ in W.nbrs[p]:
-                if r not in seen and r < W.n_land and self.can_enter(tag, r):
-                    seen.add(r)
-                    q.append(r)
-        return None
+        return sum(1 for d in ds if self.set_path(d, target))
 
     def set_path(self, d, goal, allow_sea=True):
         W = self.world
@@ -505,6 +483,63 @@ class Game:
                 f = 0.3
             km /= f
         return km
+
+    @property
+    def plan(self):
+        return self.plan_of(self.player)
+
+    def plan_of(self, tag):
+        return self.__dict__.setdefault("plans", {}).setdefault(
+            tag, {"targets": set(), "divs": set(), "active": False, "arrows": []})
+
+    def auto_on(self, tag):
+        return self.auto_front if tag == self.player else self.__dict__.get("auto_fronts", {}).get(tag, True)
+
+    def set_auto_front(self, tag, on):
+        if tag == self.player:
+            self.auto_front = on
+        else:
+            self.__dict__.setdefault("auto_fronts", {})[tag] = on
+
+    def order_front(self, div_ids, enemy):
+        W, n = self.world, self.world.n_land
+        ds = [self.divisions[i] for i in div_ids if i in self.divisions and self.divisions[i].prov < n]
+        if not ds or enemy not in self.countries:
+            return 0
+        tag = ds[0].owner
+        mine = np.isin(self.controller, [c.idx for t, c in self.countries.items() if self.allied(tag, t)])
+        foe = np.isin(self.controller, [c.idx for t, c in self.countries.items() if self.boss(t) == self.boss(enemy)])
+        a, b = W.adj_a, W.adj_b
+        land = (a < n) & (b < n)
+        a, b = a[land], b[land]
+        front = np.zeros(n, dtype=bool)
+        front[a[mine[a] & foe[b]]] = True
+        front[b[mine[b] & foe[a]]] = True
+        fp = np.nonzero(front)[0]
+        if not len(fp):
+            return 0
+        xs, ys = W.cx[fp].astype(float), W.cy[fp].astype(float)
+        axis = np.array([1.0, 0.0])
+        if len(fp) > 1:
+            axis = np.linalg.eigh(np.cov(np.vstack([xs, ys])))[1][:, -1]
+        fp = fp[np.argsort(xs * axis[0] + ys * axis[1])]
+        k = len(ds)
+        slots = [int(fp[i % len(fp)]) for i in range(k)] if k >= len(fp) else             [int(fp[round(i * (len(fp) - 1) / max(1, k - 1))]) for i in range(k)]
+        slots.sort(key=lambda p: W.cx[p] * axis[0] + W.cy[p] * axis[1])
+        ds.sort(key=lambda d: W.cx[d.prov] * axis[0] + W.cy[d.prov] * axis[1])
+        return sum(1 for d, p in zip(ds, slots) if self.set_path(d, p))
+
+    def human(self, tag):
+        return tag == self.player or tag in self.humans
+
+    def stop_units(self, div_ids, fid=None):
+        for i in div_ids:
+            d = self.divisions.get(i)
+            if d:
+                d.path, d.attacking = [], None
+        f = self.fleets.get(fid)
+        if f:
+            f.path = []
 
     def _halt(self, d):
         d.path = []
@@ -577,7 +612,7 @@ class Game:
             d.leg = self.leg_len(d.owner, nxt, d.path[0])
         else:
             self.active.discard(d.id)
-            if nxt < W.n_land and self.stationed(nxt, exclude=d.id):
+            if nxt < W.n_land and not self.human(d.owner) and self.stationed(nxt, exclude=d.id):
                 alt = self.free_near(nxt, d.owner, exclude=d.id)
                 if alt is not None and alt != nxt:
                     self.set_path(d, alt, allow_sea=False)
@@ -705,7 +740,7 @@ class Game:
             self.next_id += 1
             self.fleets[fleet.id] = fleet
         fleet.ships.append(ship)
-        if not quiet and c.tag == self.player:
+        if not quiet and self.human(c.tag):
             self.notify(c.tag, f"Спущен на воду: {NAVAL[stype]['name'].lower()}", (150, 200, 240))
         return True
 
@@ -815,6 +850,8 @@ class Game:
             return False, "Альянс невозможен"
         if any(self.at_war(b, x) for x in self.side(a)) or any(self.at_war(a, x) for x in self.side(b)):
             return False, f"{cb.name}: вы воюете с нашими друзьями"
+        if self.human(b):
+            return self._offer(a, b, "ally")
         wait = self._cooldown(a, b, "ally")
         if wait:
             return False, f"Можно снова спросить через {-wait} дн."
@@ -822,11 +859,17 @@ class Game:
         rival = ca.faction and cb.faction and ca.faction != cb.faction
         chance = 0.3 + 0.35 * common + 0.3 * min(1.0, self.power(a) / self.power(b)) - 0.4 * bool(rival)
         if self.rng.random() < chance:
-            self.alliances = set(self.alliances) | {frozenset((a, b))}
-            self._diplo_changed()
-            self.messages.append((self.date, f"Альянс заключён: {ca.name} и {cb.name}", (150, 220, 150)))
+            self._ally(a, b)
             return True, f"{cb.name}: да! Альянс заключён"
         return False, f"{cb.name}: нет, альянс не нужен"
+
+    def _ally(self, a, b):
+        ca, cb = self.countries[a], self.countries[b]
+        self.alliances = set(self.alliances) | {frozenset((a, b))}
+        self._diplo_changed()
+        self.messages.append((self.date, f"Альянс заключён: {ca.name} и {cb.name}", (150, 220, 150)))
+        self.notify(a, f"Альянс заключён: {cb.name}", (150, 220, 150))
+        self.notify(b, f"Альянс заключён: {ca.name}", (150, 220, 150))
 
     def break_alliance(self, a, b):
         pair = frozenset((self.boss(a), self.boss(b)))
@@ -858,36 +901,57 @@ class Game:
         base = max(0.0, min(0.85, (ratio - 1.5) * 0.3))
         return min(0.95, base * max(0.0, 1 - 0.04 * cost) + friend)
 
+    REQ_NAMES = {"money": "$", "mp": "тыс. людей", "civ": "фабрик", "div": "дивизий", "prov": "провинций"}
+
     def request(self, a, b, kind, amount, provs=None):
-        ca, cb = self.countries[a], self.countries[b]
-        if self.at_war(a, b) or cb.overlord:
-            return False, "Сейчас просить нельзя"
-        if kind == "prov":
-            provs = [p for p in provs if self.can_give(b, p)] if provs is not None                 else self.border_provinces(a, b)[:amount]
-            if not provs:
-                return False, "Не выбрано ни одной провинции"
+        cb = self.countries[b]
+        err, provs = self._req_check(a, b, kind, amount, provs)
+        if err:
+            return False, err
+        if self.human(b):
+            return self._offer(a, b, "req", req=kind, amount=amount, provs=provs)
         ratio = self.power(a) / self.power(b)
         friend = 0.4 if self.allied(a, b) else 0.1 if not self.enemies[b] else 0.0
         if kind == "prov":
             chance = self.prov_chance(a, b, provs)
         elif kind == "mp":
-            if cb.manpower < amount * 3:
-                return False, f"У {cb.name} мало людей"
             chance = 0.25 + friend * 1.5 + max(0.0, min(0.4, (ratio - 1) * 0.2))
         elif kind == "money":
-            if cb.money < amount * 2:
-                return False, f"У {cb.name} мало денег"
             common = 0.2 if self.enemies[a] & self.enemies[b] else 0.0
             chance = 0.25 + friend * 1.5 + common + max(0.0, min(0.3, (ratio - 1) * 0.15))
+        elif kind == "div":
+            chance = 0.08 + friend + max(0.0, min(0.3, (ratio - 1.5) * 0.15))
         else:
-            if cb.civ < amount * 3:
-                return False, f"У {cb.name} мало фабрик"
             chance = 0.12 + friend + max(0.0, min(0.35, (ratio - 1.5) * 0.15))
         wait = self._cooldown(a, b, kind)
         if wait:
             return False, f"Можно снова спросить через {-wait} дн."
         if self.rng.random() >= chance:
             return False, f"{cb.name}: отказ"
+        return True, self._grant(a, b, kind, amount, provs)
+
+    def _req_check(self, a, b, kind, amount, provs):
+        cb = self.countries[b]
+        if a == b or self.at_war(a, b) or cb.overlord or not cb.alive:
+            return "Сейчас просить нельзя", provs
+        if kind == "prov":
+            provs = [p for p in provs if self.can_give(b, p)] if provs is not None \
+                else self.border_provinces(a, b)[:amount]
+            return ("Не выбрано ни одной провинции" if not provs else None), provs
+        if amount <= 0:
+            return "Укажите, сколько просить", provs
+        k = 1 if self.human(b) else 2 if kind == "money" else 3
+        have = {"mp": cb.manpower, "money": cb.money, "civ": cb.civ, "div": len(self._spare_divs(b))}[kind]
+        if have < amount * k:
+            return f"У {cb.name} столько нет ({self.REQ_NAMES[kind]}: {int(have)})", provs
+        return None, provs
+
+    def _spare_divs(self, tag):
+        n = self.world.n_land
+        return [d for d in self.by_owner.get(tag, ()) if d.id in self.divisions and d.prov < n and d.attacking is None]
+
+    def _grant(self, a, b, kind, amount, provs=None):
+        ca, cb = self.countries[a], self.countries[b]
         if kind == "prov":
             for p in provs:
                 self.owner[p] = self.controller[p] = ca.idx
@@ -896,13 +960,22 @@ class Game:
             self._recount()
             text = f"{cb.name} передаёт нам провинций: {len(provs)}"
         elif kind == "mp":
+            amount = min(amount, cb.manpower)
             cb.manpower -= amount
             ca.manpower += amount
             text = f"{cb.name} присылает {amount} тыс. добровольцев"
         elif kind == "money":
+            amount = min(amount, max(0, int(cb.money)))
             cb.money -= amount
             ca.money += amount
             text = f"{cb.name} даёт нам {amount} $"
+        elif kind == "div":
+            moved = self._spare_divs(b)[:amount]
+            for d in moved:
+                d.owner, d.general, d.path = a, None, []
+            self._recount()
+            self._fix_access((a,))
+            text = f"{cb.name} передаёт нам дивизий: {len(moved)}"
         else:
             left = amount
             for p in np.nonzero((self.owner == cb.idx) & (self.civ > 0))[0]:
@@ -913,9 +986,83 @@ class Game:
                 if not left:
                     break
             self._recount()
-            text = f"{cb.name} отдаёт нам фабрик: {amount}"
-        self.messages.append((self.date, text, (150, 220, 150)))
-        return True, text
+            text = f"{cb.name} отдаёт нам фабрик: {amount - left}"
+        self.notify(a, text, (150, 220, 150))
+        return text
+
+    def gift(self, a, b, kind, amount):
+        ca, cb = self.countries[a], self.countries[b]
+        if a == b or self.at_war(a, b) or amount <= 0:
+            return False, "Сейчас подарить нельзя"
+        have = {"mp": ca.manpower, "money": ca.money, "div": len(self._spare_divs(a))}.get(kind, 0)
+        if have < amount:
+            return False, f"Столько у нас нет ({self.REQ_NAMES[kind]}: {int(have)})"
+        self._grant(b, a, kind, amount)
+        return True, f"Подарено: {amount} {self.REQ_NAMES[kind]} — {cb.name}"
+
+
+    def _offer(self, a, b, kind, **data):
+        offers = self.__dict__.get("offers", [])
+        if any(o["from"] == a and o["to"] == b and o["kind"] == kind for o in offers):
+            return False, f"{self.countries[b].name} ещё не ответил на прошлое предложение"
+        self.offer_seq = self.__dict__.get("offer_seq", 0) + 1
+        o = {"id": self.offer_seq, "from": a, "to": b, "kind": kind, **data}
+        self.__dict__.setdefault("offers", []).append(o)
+        self.notify(b, f"{self.countries[a].name} {self.offer_text(o)} — ответьте вверху экрана", (255, 204, 64))
+        return True, f"Отправлено: {self.countries[b].name} ответит сам"
+
+    def offer_text(self, o):
+        k = o["kind"]
+        if k == "req":
+            n = len(o["provs"]) if o["req"] == "prov" else o["amount"]
+            return f"просит: {n} {self.REQ_NAMES[o['req']]}"
+        if k == "ally":
+            return "предлагает альянс"
+        if k == "peace":
+            return "предлагает мир"
+        if k == "help":
+            return f"зовёт в войну против {self.countries[o['enemy']].name}"
+        return f"предлагает купить {o['n']} × {LAND[o['utype']]['name'].lower()} за {o['pay']} $"
+
+    def answer_offer(self, tag, oid, yes):
+        offers = self.__dict__.get("offers", [])
+        o = next((x for x in offers if x["id"] == oid and x["to"] == tag), None)
+        if o is None:
+            return False, "Предложение уже неактуально"
+        offers.remove(o)
+        a, b, k = o["from"], o["to"], o["kind"]
+        ca, cb = self.countries[a], self.countries[b]
+        if not yes:
+            self.notify(a, f"{cb.name} отказывает: {self.offer_text(o)}", (220, 160, 120))
+            return True, "Вы отказали"
+        if k == "req":
+            err, provs = self._req_check(a, b, o["req"], o["amount"], o["provs"])
+            if err:
+                return False, err
+            self._grant(a, b, o["req"], o["amount"], provs)
+            return True, f"Вы отдали: {ca.name}"
+        if k == "ally":
+            if self.allied(a, b) or self.at_war(a, b):
+                return False, "Альянс уже невозможен"
+            self._ally(a, b)
+            return True, f"Альянс с {ca.name}"
+        if k == "peace":
+            if not self.at_war(a, b):
+                return False, "Войны уже нет"
+            self.make_peace(a, b)
+            self.notify(a, f"{cb.name} соглашается на мир", (150, 220, 150))
+            return True, f"Мир с {ca.name}"
+        if k == "help":
+            ok = self.help_ally(b, o["enemy"], a)
+            if ok:
+                self.notify(a, f"{cb.name} вступает в войну на нашей стороне", (150, 220, 150))
+            return ok, "Мы вступили в войну" if ok else "Помочь уже нельзя"
+        if cb.money < o["pay"] or self.at_war(a, b):
+            return False, f"Не хватает денег: нужно {o['pay']} $"
+        for _ in range(o["n"]):
+            ca.production.append({"utype": o["utype"], "progress": 0.0, "buyer": b})
+        self.notify(a, f"{cb.name} покупает оружие: заказ в очереди заводов", (150, 220, 150))
+        return True, "Заказ принят — оплата при поставке"
 
     def sell_arms(self, a, b, utype, n):
         from country import unit_price
@@ -927,6 +1074,8 @@ class Game:
         pay = 2 * unit_price(utype) * n
         if cb.money < pay:
             return False, f"У {cb.name} нет {pay} $"
+        if self.human(b):
+            return self._offer(a, b, "arms", utype=utype, n=n, pay=pay)
         wait = self._cooldown(a, b, "arms")
         if wait:
             return False, f"Новый заказ через {-wait} дн."
@@ -1006,9 +1155,10 @@ class Game:
                     break
         self.strikes.append((p, kind))
         victim = self.ctag(p)
-        if self.player in (tag, victim):
-            self.notify(self.player, text if tag == self.player else f"По нам ударили! {text}",
-                        (255, 200, 120) if tag == self.player else (255, 110, 90))
+        for t in {tag, victim}:
+            if self.human(t):
+                self.notify(t, text if t == tag else f"По нам ударили! {text}",
+                            (255, 200, 120) if t == tag else (255, 110, 90))
         return True, text
 
     def deliver_arms(self, seller, item):
@@ -1057,7 +1207,7 @@ class Game:
     def declare_war(self, a, b, quiet=False, with_allies=True, call_chance=1.0, att_chance=None):
         if a == b or self.allied(a, b) or self.at_war(a, b) or self.countries[a].overlord:
             return False
-        refused, ask, joined = [], False, []
+        refused, ask, joined = [], set(), []
 
         def gather(t, defending):
             nonlocal ask
@@ -1069,8 +1219,9 @@ class Game:
                 cx = self.countries[x]
                 if not cx.alive or cx.overlord or x in side:
                     continue
-                if x == self.player:
-                    ask = ask or (defending and self.boss(t) != x)
+                if self.human(x):
+                    if defending and self.boss(t) != x:
+                        ask.add(x)
                     continue
                 chance = max(call_chance, 0.8) if x in pals else call_chance
                 if not defending and att_chance is not None:
@@ -1108,7 +1259,10 @@ class Game:
             if refused:
                 self.messages.append((self.date, "Отказались вступать в войну: " + ", ".join(refused[:6])
                                       + (" и др." if len(refused) > 6 else ""), (220, 190, 120)))
-        if ask and self.countries[self.player].alive and not self.at_war(self.player, a) \
+        for x in ask - {self.player}:
+            if self.countries[x].alive and not self.at_war(x, a) and not self.allied(x, a):
+                self._offer(b, x, "help", enemy=a)
+        if self.player in ask and self.countries[self.player].alive and not self.at_war(self.player, a) \
                 and not self.allied(self.player, a):
             ca, cb = self.countries[a], self.countries[b]
             self.add_news("Союзник просит помощи!",
@@ -1148,6 +1302,9 @@ class Game:
         ratio = self.power(a) / max(1, self.power(enemy))
         for x in cands:
             cx = self.countries[x]
+            if self.human(x) and x != self.player:
+                self._offer(a, x, "help", enemy=enemy)
+                continue
             if x == self.player:
                 if not any(n["options"] and n["tag"] == a for n in self.news):
                     self.add_news("Союзник просит помощи!", f"{self.countries[a].name} зовёт нас в войну против "
@@ -1178,7 +1335,7 @@ class Game:
         self.messages.append((self.date, f"Мир: {self.countries[a].name} и {self.countries[b].name}", (150, 220, 150)))
         if self._newsworthy(a, b):
             self.add_news("Мирный договор", f"{self.countries[a].name} и {self.countries[b].name} подписали мир. "
-                          "Оккупированные земли возвращаются хозяевам.", a)
+                          "Захваченные земли остаются у тех, кто их взял.", a)
 
     def _peace_pair(self, a, b):
         self._diplo_changed()
@@ -1189,8 +1346,13 @@ class Game:
         self.enemies[b].discard(a)
         ia, ib = self.countries[a].idx, self.countries[b].idx
         m = ((self.owner == ia) & (self.controller == ib)) | ((self.owner == ib) & (self.controller == ia))
-        self.controller[m] = self.owner[m]
+        self.owner[m] = self.controller[m]
+        for c in (self.countries[a], self.countries[b]):
+            own = np.nonzero(self.owner == c.idx)[0]
+            if len(own) and self.owner[c.capital] != c.idx:
+                c.capital = int(own[np.argmax(self.vp[own])])
         self.dirty.update(np.nonzero(m)[0].tolist())
+        self._recount()
         self._fix_access((a, b))
 
     def _fix_access(self, tags):
@@ -1226,6 +1388,8 @@ class Game:
         if not self.at_war(a, b) or self.countries[a].overlord:
             return False
         b = self.boss(b)
+        if self.human(b):
+            return self._offer(a, b, "peace")[0]
         sa, sb = self.war_score(a), self.war_score(b)
         if sb < sa - 0.08 or self.rng.random() < 0.12:
             self.make_peace(a, b)
@@ -1388,7 +1552,7 @@ class Game:
             self._ally_gifts()
         if (self.date - self.start_date).days % 30 == 7:
             for c in self.countries.values():
-                if c.alive and c.tag != self.player:
+                if c.alive and not self.human(c.tag):
                     generals.auto_assign(self, c)
         self.fought.clear()
 
@@ -1588,24 +1752,43 @@ class Game:
         vis = self.visible()
         return vis is None or bool(vis[prov]) or self.allied(self.player, owner)
 
-    def plan_toggle(self, p):
-        if not (0 <= p < self.world.n_land) or self.allied(self.player, self.ctag(p)):
+    def plan_toggle(self, p, tag=None):
+        tag = tag or self.player
+        if not (0 <= p < self.world.n_land) or self.allied(tag, self.ctag(p)):
             return False
-        self.plan["targets"] ^= {p}
+        self.plan_of(tag)["targets"] ^= {p}
         return True
 
-    def plan_zone(self, poly):
+    def plan_add(self, provs, arrow=None, tag=None):
+        tag = tag or self.player
+        pl = self.plan_of(tag)
+        added = 0
+        for p in provs:
+            if p not in pl["targets"] and self.plan_toggle(p, tag):
+                added += 1
+        if arrow:
+            pl["arrows"].append([(float(x), float(y)) for x, y in arrow])
+        return added
+
+    def plan_control(self, tag, action):
+        pl = self.plan_of(tag)
+        if action == "start":
+            pl["active"] = True
+            self._run_plan_for(tag)
+        elif action == "stop":
+            pl["active"] = False
+        elif action == "clear":
+            pl.update(targets=set(), divs=set(), active=False, arrows=[])
+        return pl["active"]
+
+    def plan_zone(self, poly, tag=None):
         W, n = self.world, self.world.n_land
         x, y = W.cx[:n], W.cy[:n]
         inside = np.zeros(n, dtype=bool)
         for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
             cross = (y0 > y) != (y1 > y)
             inside ^= cross & (x < x0 + (y - y0) * (x1 - x0) / ((y1 - y0) or 1e-9))
-        added = 0
-        for p in np.nonzero(inside)[0].tolist():
-            if p not in self.plan["targets"] and self.plan_toggle(p):
-                added += 1
-        return added
+        return self.plan_add(np.nonzero(inside)[0].tolist(), tag=tag)
 
     def disband_factions(self):
         for c in self.countries.values():
@@ -1617,15 +1800,22 @@ class Game:
                 self.declare_war(a, b, quiet=True, with_allies=False)
         self._diplo_changed()
 
-    def plan_set_divs(self, ids):
-        self.plan["divs"] = {i for i in ids if i in self.divisions and self.divisions[i].owner == self.player}
-        return len(self.plan["divs"])
+    def plan_set_divs(self, ids, tag=None):
+        tag = tag or self.player
+        pl = self.plan_of(tag)
+        pl["divs"] = {i for i in ids if i in self.divisions and self.divisions[i].owner == tag}
+        return len(pl["divs"])
 
     def _run_plan(self):
-        pl = self.plan
-        if not pl or not pl["active"] or not self.player:
+        for tag in list(self.__dict__.get("plans", {})):
+            if tag and self.human(tag) and self.countries[tag].alive:
+                self._run_plan_for(tag)
+
+    def _run_plan_for(self, me):
+        pl = self.plan_of(me)
+        if not pl["active"]:
             return
-        me, W = self.player, self.world
+        W = self.world
         pl["targets"] = {p for p in pl["targets"] if not self.allied(me, self.ctag(p))}
         pl["divs"] = {i for i in pl["divs"] if i in self.divisions}
         if not pl["targets"]:
@@ -1753,7 +1943,7 @@ class Game:
             c.money -= BUILD[item["kind"]]["money"]
         if item["kind"] == "city":
             self.vp[p] += 2
-        if c.tag == self.player:
+        if self.human(c.tag):
             self.notify(c.tag, f"Построено: {BUILD[item['kind']]['name']}", (200, 200, 150))
         return True
 
@@ -1783,13 +1973,17 @@ class Game:
             return None
         g.world = world
         g.dirty_all = True
+        g.__dict__.pop("humans", None)
+        g.__dict__.pop("offers", None)
         if "generals" not in g.__dict__:
             g.generals = {}
             g._recount()
             generals.make(g)
-        if g.plan is None:
-            g.plan = {"targets": set(), "divs": set(), "active": False}
-        g.plan.setdefault("arrows", [])
+        old = g.__dict__.pop("plan", None)
+        g.__dict__.setdefault("plans", {})
+        if old:
+            old.setdefault("arrows", [])
+            g.plans.setdefault(g.player, old)
         if "silo" not in g.__dict__:
             g.silo = np.zeros(world.n_land, dtype=np.int8)
         if "city" not in g.__dict__:

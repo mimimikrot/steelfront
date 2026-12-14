@@ -12,9 +12,10 @@ SHIP_W = {"destroyer": 40, "submarine": 25, "cruiser": 20, "battleship": 8, "car
 
 def daily(game):
     day = (game.date - game.start_date).days
-    me = game.countries.get(game.player)
-    if me and me.alive and getattr(game, "auto_front", False) and game.enemies[me.tag] and (day + me.idx) % 2 == 0:
-        military(game, me, day, invasions=False)
+    for tag in {game.player} | set(game.humans):
+        me = game.countries.get(tag)
+        if me and me.alive and game.auto_on(tag) and game.enemies[me.tag] and (day + me.idx) % 2 == 0:
+            military(game, me, day, invasions=False)
     if game.sc.get("ai_aggression") and day % 30 == 15:
         aggression(game)
     if day % 30 == 20:
@@ -24,7 +25,7 @@ def daily(game):
 def diplomacy(game):
     rng = game.rng
     for c in list(game.countries.values()):
-        if not c.alive or c.tag == game.player or c.overlord or not game.enemies[c.tag]:
+        if not c.alive or game.human(c.tag) or c.overlord or not game.enemies[c.tag]:
             continue
         mine = game.war_score(c.tag)
         foes = {game.boss(e) for e in game.enemies[c.tag]}
@@ -32,11 +33,15 @@ def diplomacy(game):
             if not game.at_war(c.tag, e) or not game.countries[e].alive:
                 continue
             theirs = game.war_score(e)
+            if game.human(e) and e != game.player:
+                if mine < 0.75 and theirs > 0.9 and not game._cooldown(c.tag, e, "peace_offer", 90):
+                    game._offer(c.tag, e, "peace")
+                continue
             if e == game.player:
                 pending = any(n["options"] and n["tag"] == c.tag for n in game.news)
                 if mine < 0.75 and theirs > 0.9 and not pending and not game._cooldown(c.tag, e, "peace_offer", 90):
-                    game.add_news("Предложение мира", f"{c.name} проигрывает и просит мира. Оккупированные земли "
-                                  "вернутся хозяевам.\n\nКак поступить?", c.tag,
+                    game.add_news("Предложение мира", f"{c.name} проигрывает и просит мира. Захваченные земли "
+                                  "останутся за теми, кто их взял.\n\nКак поступить?", c.tag,
                                   options=[("Принять мир", ("peace", e, c.tag, "")), ("Воевать дальше", None)])
                 continue
             since = game.__dict__.get("war_since", {}).get(frozenset((c.tag, e)), game.start_date)
@@ -54,7 +59,7 @@ def hourly(game):
     day = (game.date - game.start_date).days
     slot = game.hour % 24
     for c in list(game.countries.values()):
-        if not c.alive or c.tag == game.player or c.idx % 24 != slot:
+        if not c.alive or game.human(c.tag) or c.idx % 24 != slot:
             continue
         at_war = bool(game.enemies[c.tag])
         k = c.idx
@@ -229,12 +234,13 @@ def military(game, c, day, invasions=True):
     rng = game.rng
     ctrl = game.controller
     enemy = _idx(game, game.enemies[c.tag])
-    plan = game.plan if c.tag == game.player and game.plan and game.plan["active"] else None
+    plan = game.plans.get(c.tag) if game.human(c.tag) else None
+    plan = plan if plan and plan["active"] else None
     idle = [d for d in game.by_owner.get(c.tag, ()) if d.id in game.divisions and not d.path
             and d.attacking is None and d.prov < n and not (plan and d.id in plan["divs"])]
     if not idle:
         return
-    if c.tag != game.player:
+    if not game.human(c.tag):
         idle = defend_capital(game, c, idle)
     movers, near = [], {}
     for d in idle:
@@ -378,7 +384,7 @@ def aggression(game):
     rng = game.rng
     ctrl = game.controller
     for c in list(game.countries.values()):
-        if not c.alive or not c.major or c.tag == game.player or game.enemies[c.tag] or rng.random() > 0.04:
+        if not c.alive or not c.major or game.human(c.tag) or game.enemies[c.tag] or rng.random() > 0.04:
             continue
         mine = np.nonzero(ctrl == c.idx)[0].tolist()
         nb = {game.tags[ctrl[q]] for p in mine for q, _ in W.nbrs[p] if q < n and ctrl[q] != c.idx}

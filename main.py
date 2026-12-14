@@ -28,6 +28,8 @@ class App:
         self.world = None
         self.renderer = None
         self.running = True
+        self.net = None
+        self.browser = None
         from screens import LoadingScreen
         self.current = LoadingScreen(self)
 

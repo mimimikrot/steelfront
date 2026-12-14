@@ -1,7 +1,9 @@
 import math
 import random
 import threading
+import time
 import traceback
+from collections import deque
 
 import numpy as np
 import pygame
@@ -11,6 +13,7 @@ import audio
 import formables
 import generals
 import mapgen
+import net
 import ui
 from country import (BUILD, CITY_MAX, CIV_PER_PROJECT, DOCK_PER_SHIP, MAX_CAP_MOVES, MIL_PER_LINE, UNLOCK, UPKEEP_DIV,
                      ship_price, unit_price)
@@ -123,6 +126,13 @@ def dark_overlay(s, alpha=150, left=True):
 class MainMenu(Screen):
     def __init__(self, app):
         super().__init__(app)
+        if app.net:
+            app.net.close()
+            app.net = None
+        if app.browser is None:
+            app.browser = net.Browser()
+        self.servers = []
+        self.net_msg = ""
         r = app.renderer
         r.attach(None)
         r.zoom = r.min_zoom() * 1.7
@@ -147,8 +157,24 @@ class MainMenu(Screen):
             self.buttons[1].text, self.buttons[1].enabled = "Сохранение от старой карты", False
 
     def handle(self, e):
-        for b in self.buttons:
+        for b in self.buttons + self.servers:
             b.handle(e)
+
+    def _join(self, addr):
+        try:
+            cl = net.Client(*addr)
+            g = net.load_snapshot(cl.first)
+        except Exception as ex:
+            self.net_msg = f"Не удалось подключиться: {ex}"
+            return
+        g.world = self.app.world
+        g.dirty_all = True
+        g.captures, g.strikes = deque(maxlen=100), deque(maxlen=50)
+        g.host_tag = g.player
+        g.humans = frozenset(g.humans | {g.player})
+        g.news = []
+        self.app.net = cl
+        self.app.go(CountrySelect(self.app, g.mode, game=g))
 
     def update(self, dt):
         r = self.app.renderer
@@ -174,11 +200,31 @@ class MainMenu(Screen):
         m = pygame.mouse.get_pos()
         for b in self.buttons:
             b.draw(s, m)
+        self._server_list(s, m)
         if not audio.custom_tracks():
             ui.draw_text(s, "Музыка: положите свои .ogg/.mp3 в папку assets/music/custom", (84, SCREEN_H - 40), 15,
                          C_GOLD, shadow=True)
         ui.draw_text(s, "Карта: Natural Earth · флаги: flagcdn.com, Wikimedia Commons · фото: Википедия",
                      (SCREEN_W - 16, SCREEN_H - 12), 13, C_DIM, anchor="bottomright")
+
+
+    def _server_list(self, s, m):
+        x, y, w = SCREEN_W - 520, 400, 440
+        ui.draw_text(s, "СЕРВЕРЫ В ЛОКАЛЬНОЙ СЕТИ", (x, y - 40), 20, C_GOLD, bold=True, shadow=True)
+        found = self.app.browser.list() if self.app.browser.alive else []
+        self.servers = []
+        for i, (addr, info) in enumerate(found[:8]):
+            era = SCENARIOS.get(info.get("mode"), {}).get("title", "")
+            b = ui.Button((x, y + i * 70, w, 60), f"{info.get('name', addr[0])} · {era} · игроков: {info.get('players', 1)}",
+                          lambda a=addr: self._join(a), size=17, bold=True, accent=C_BLUE)
+            b.draw(s, m)
+            self.servers.append(b)
+        if not found:
+            text = "Ищем... Друг должен начать игру с кнопкой «Онлайн: ВКЛ»" if self.app.browser.alive \
+                else "Поиск серверов недоступен: порт занят"
+            ui.draw_text(s, text, (x, y), 15, C_DIM, shadow=True)
+        if self.net_msg:
+            ui.draw_text(s, self.net_msg, (x, y + len(found[:8]) * 70 + 10), 15, C_BAD, shadow=True)
 
 
 RES_LIST = [(1600, 900), (1920, 1080), (2048, 1152), (2560, 1440), (3200, 1800), (3840, 2160)]
@@ -371,10 +417,12 @@ class ModeSelect(Screen):
 
 
 class CountrySelect(Screen):
-    def __init__(self, app, mode):
+    def __init__(self, app, mode, game=None):
         super().__init__(app)
         self.mode = mode
-        self.game = Game(app.world, mode, seed=random.randrange(1 << 30))
+        self.client = game is not None
+        self.online = False
+        self.game = game or Game(app.world, mode, seed=random.randrange(1 << 30))
         ui.FLAG_MODE = mode
         r = app.renderer
         r.attach(self.game)
@@ -393,10 +441,26 @@ class CountrySelect(Screen):
             self.game.difficulty = diff
             self.app.renderer.attach(self.game)
 
+    def _taken(self, tag):
+        return self.client and (tag == self.game.host_tag or tag in self.game.humans)
+
     def _start(self):
-        if self.sel:
-            self.game.player = self.sel
-            self.app.go(GameScreen(self.app, self.game))
+        if not self.sel or self._taken(self.sel):
+            return
+        if self.client:
+            self.app.net.join(self.sel)
+        elif self.online:
+            import socket
+            try:
+                self.app.net = net.Server(socket.gethostname())
+            except OSError as ex:
+                self.online_err = f"Сервер не запустился: {ex}"
+                return
+        self.game.player = self.sel
+        self.app.go(GameScreen(self.app, self.game))
+
+    def _back(self):
+        self.app.go(MainMenu(self.app) if self.client else ModeSelect(self.app))
 
     def handle(self, e):
         for b in self.buttons:
@@ -424,7 +488,7 @@ class CountrySelect(Screen):
         elif e.type == pygame.KEYDOWN and e.key == pygame.K_RETURN:
             self._start()
         elif e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
-            self.app.go(ModeSelect(self.app))
+            self._back()
 
     def update(self, dt):
         keys = pygame.key.get_pressed()
@@ -504,17 +568,31 @@ class CountrySelect(Screen):
             if wars:
                 ui.draw_text(s, "В состоянии войны с:", (24, yy + 8), 15, C_BAD)
                 names = ", ".join(g.countries[t].name for t in wars[:8]) + (" и др." if len(wars) > 8 else "")
-                for i, line in enumerate(ui.wrap(names, 14, 350)[:max(0, (SCREEN_H - 272 - yy - 32) // 20)]):
+                for i, line in enumerate(ui.wrap(names, 14, 350)[:max(0, (SCREEN_H - 318 - yy - 32) // 20)]):
                     ui.draw_text(s, line, (24, yy + 32 + i * 20), 14)
             else:
                 ui.draw_text(s, "Мир", (24, yy + 8), 15, C_GOOD)
-        fb = ui.Button((20, SCREEN_H - 262, 360, 38), "Фракции: ВКЛ" if g.factions or not SCENARIOS[self.mode]["factions"]
-                       else "Фракции: ВЫКЛ — каждый сам за себя", self._toggle_factions, size=14, bold=True,
-                       tooltip="Без фракций нет блоков: каждая страна воюет и дружит сама")
-        fb.draw(s, m)
-        self.buttons.append(fb)
-        ui.draw_text(s, "Сложность", (20, SCREEN_H - 214), 15, C_DIM)
-        for i, (key, (name, _, _)) in enumerate(DIFFICULTY.items()):
+        if self.client:
+            busy = self._taken(self.sel)
+            ui.draw_text(s, "Эта страна уже занята игроком" if busy else "Вы подключились к серверу",
+                         (20, SCREEN_H - 214), 16, C_BAD if busy else C_GOOD, bold=True)
+        else:
+            ob = ui.Button((20, SCREEN_H - 308, 360, 38), "Онлайн: ВКЛ — друзья в сети видят сервер" if self.online
+                           else "Онлайн: ВЫКЛ", lambda: setattr(self, "online", not self.online), size=14, bold=True,
+                           accent=C_BLUE if self.online else None,
+                           tooltip="Второй компьютер в той же сети увидит вашу игру в главном меню")
+            ob.active = self.online
+            ob.draw(s, m)
+            self.buttons.append(ob)
+            if getattr(self, "online_err", ""):
+                ui.draw_text(s, self.online_err, (410, SCREEN_H - 60), 16, C_BAD, shadow=True)
+            fb = ui.Button((20, SCREEN_H - 262, 360, 38), "Фракции: ВКЛ" if g.factions or not SCENARIOS[self.mode]["factions"]
+                           else "Фракции: ВЫКЛ — каждый сам за себя", self._toggle_factions, size=14, bold=True,
+                           tooltip="Без фракций нет блоков: каждая страна воюет и дружит сама")
+            fb.draw(s, m)
+            self.buttons.append(fb)
+            ui.draw_text(s, "Сложность", (20, SCREEN_H - 214), 15, C_DIM)
+        for i, (key, (name, _, _)) in enumerate(() if self.client else DIFFICULTY.items()):
             b = ui.Button((20 + i * 91, SCREEN_H - 190, 86, 44), name, lambda k=key: setattr(g, "difficulty", k), size=13,
                           bold=True, accent=C_RED if key == "hardcore" else None, tooltip=DIFF_TIPS[key])
             b.active = g.difficulty == key
@@ -523,8 +601,8 @@ class CountrySelect(Screen):
             if b.rect.collidepoint(m):
                 tip = DIFF_TIPS[key]
         play = ui.Button((20, SCREEN_H - 130, 360, 56), "ИГРАТЬ", self._start, size=24, bold=True,
-                         enabled=bool(self.sel))
-        back = ui.Button((20, SCREEN_H - 64, 360, 44), "Назад", lambda: self.app.go(ModeSelect(self.app)))
+                         enabled=bool(self.sel) and not self._taken(self.sel))
+        back = ui.Button((20, SCREEN_H - 64, 360, 44), "Назад", self._back)
         for b in (play, back):
             b.draw(s, m)
             self.buttons.append(b)
@@ -749,6 +827,8 @@ class GameScreen(Screen):
     def __init__(self, app, game):
         super().__init__(app)
         self.game = game
+        self.net = app.net
+        self.guest = bool(self.net and self.net.is_client)
         ui.FLAG_MODE = game.mode
         audio.play_music("war")
         r = app.renderer
@@ -770,7 +850,12 @@ class GameScreen(Screen):
         self.scroll = 0
         self.diplo_target = None
         self.confirm_war = 0.0
-        self.req_n = 3
+        self.spectate = False
+        self.choose = False
+        self.req = {"money": 100, "mp": 10, "civ": 1, "div": 1, "arms": 1}
+        self._seen = 0
+        game.__dict__.pop("_friends_hour", None)
+        game._vis_hour = -1
         self.pick = None
         self.plan_edit = False
         self.aim = None
@@ -789,6 +874,42 @@ class GameScreen(Screen):
     @property
     def me(self):
         return self.game.countries[self.game.player]
+
+    def act(self, fn, *args, **kw):
+        if self.guest:
+            self.net.call(fn, args, kw, self.game)
+            if fn.__name__ in net.ASK_HOST:
+                return True, "Отправлено — ждём ответа"
+        return fn(*args, **kw)
+
+    def _net_sync(self):
+        g = self.game
+        if not self.net.alive:
+            if not self.toast or self.toast[2] < 1:
+                self._toast("Связь с хостом потеряна — выйдите в главное меню", C_BAD)
+            return
+        blob = self.net.take()
+        if blob is None:
+            return
+        st = net.load_snapshot(blob).__dict__
+        g.host_tag = st.pop("player", g.host_tag)
+        for k in ("messages", "news", "dirty_all", "over", "_vis", "_vis_hour", "_friends",
+                  "_friends_hour"):
+            st.pop(k, None)
+        for seq, d, text, col in st.get("inbox", {}).get(g.player, ()):
+            if seq > self._seen:
+                self._seen = seq
+                g.messages.append((d, text, col))
+                self._toast(text, col)
+        self.paused, self.speed = st.pop("net_state", (self.paused, self.speed))
+        dirty = st.pop("dirty", set())
+        changed = np.nonzero((st["owner"] != g.owner) | (st["controller"] != g.controller))[0]
+        g.__dict__.update(st)
+        g.news = []
+        g.dirty |= dirty | set(changed.tolist())
+        g._vis_hour, g._friends_hour = -1, None
+        g.humans = frozenset(g.humans | {g.host_tag})
+        g.over = None if g.countries[g.player].alive or self.spectate else "defeat"
 
     def prov_name(self, p):
         W = self.app.world
@@ -952,8 +1073,13 @@ class GameScreen(Screen):
     def _click(self, pos):
         g = self.game
         r = self.app.renderer
+        if self.choose:
+            p = r.province_at_screen(*pos)
+            if 0 <= p < g.world.n_land:
+                self._switch(g.otag(p))
+            return
         if self.aim is not None:
-            ok, text = g.strike(self.me.tag, "missile", r.province_at_screen(*pos), base=self.aim)
+            ok, text = self.act(g.strike, self.me.tag, "missile", r.province_at_screen(*pos), base=self.aim)
             self._toast(text, C_GOOD if ok else C_BAD)
             if ok:
                 self.aim = None
@@ -967,16 +1093,19 @@ class GameScreen(Screen):
             return
         if self.plan_edit:
             p = r.province_at_screen(*pos)
-            if 0 <= p < g.world.n_land and not g.plan_toggle(p):
+            if 0 <= p < g.world.n_land and not self.act(g.plan_toggle, p, g.player):
                 self._toast("Цель плана — чужая провинция (не своя и не союзная)", C_BAD)
             return
         shift = pygame.key.get_mods() & pygame.KMOD_SHIFT
         d = r.pick_division(g, *pos, prefer=g.player)
         if d is not None and d.owner == g.player:
+            stack = {d.id} if d.path and d.progress > 0 else \
+                {i for i in g.prov_units.get(d.prov, ()) if g.divisions[i].owner == g.player
+                 and not (g.divisions[i].path and g.divisions[i].progress > 0)}
             if shift:
-                self.sel_divs ^= {d.id}
+                self.sel_divs ^= stack
             else:
-                self.sel_divs = {d.id}
+                self.sel_divs = stack
             self.sel_fleet, self.sel_prov = None, None
             return
         f = r.pick_fleet(g, *pos)
@@ -996,22 +1125,36 @@ class GameScreen(Screen):
             return
         n_land = g.world.n_land
         if self.sel_divs and p < n_land:
-            if g.order_move(list(self.sel_divs), p) == 0:
+            if self.act(g.order_move, list(self.sel_divs), p) == 0:
                 self._toast("Туда не пройти: нужен доступ или война", C_BAD)
         elif self.sel_fleet is not None and p >= n_land:
-            if not g.order_fleet(self.sel_fleet, p):
+            if not self.act(g.order_fleet, self.sel_fleet, p):
                 self._toast("Флот туда не доплывёт", C_BAD)
         elif self.sel_divs and p >= n_land:
             self._toast("Дивизии плывут, только если цель — берег", C_DIM)
 
+    def _border(self):
+        g = self.game
+        key = (g.hour, g.player)
+        if getattr(self, "_border_key", None) != key:
+            W, n = g.world, g.world.n_land
+            a, b = W.adj_a, W.adj_b
+            land = (a < n) & (b < n)
+            a, b = a[land], b[land]
+            side = np.isin(g.controller, [c.idx for t, c in g.countries.items() if g.allied(g.player, t)])
+            cnt = np.bincount(np.concatenate([g.controller[b[side[a]]], g.controller[a[side[b]]]]),
+                              minlength=len(g.tags))
+            self._border_cache = {g.tags[i]: int(cnt[i]) for i in np.nonzero(cnt)[0]}
+            self._border_key = key
+        return self._border_cache
+
+    def _front(self, tag):
+        n = self.act(self.game.order_front, sorted(self.sel_divs), tag)
+        self._toast(f"На фронт с «{self.game.countries[tag].name}» идут дивизий: {n}" if n else
+                    "Нет общей границы с этой страной", C_GOOD if n else C_BAD)
+
     def _stop(self):
-        for i in self.sel_divs:
-            d = self.game.divisions.get(i)
-            if d:
-                d.path, d.attacking = [], None
-        f = self.game.fleets.get(self.sel_fleet)
-        if f:
-            f.path = []
+        self.act(self.game.stop_units, sorted(self.sel_divs), self.sel_fleet)
 
     def _toast(self, text, color=C_TEXT):
         self.toast = [text, color, 3.0]
@@ -1021,6 +1164,9 @@ class GameScreen(Screen):
         self._toast("Игра сохранена (F9 — загрузить)", C_GOOD)
 
     def _load(self):
+        if self.guest:
+            self._toast("Гость не может загружать — это делает хост", C_BAD)
+            return
         g = Game.load(self.app.world)
         if g:
             self.app.go(GameScreen(self.app, g))
@@ -1030,16 +1176,22 @@ class GameScreen(Screen):
     def update(self, dt):
         g = self.game
         r = self.app.renderer
-        if not self.paused and not self.menu and not g.over and not g.news:
+        if self.guest:
+            self._net_sync()
+        elif self.net:
+            self.net.tick(g, self.paused or self.menu or bool(g.news), self.speed)
+        if not self.guest and not self.paused and not self.menu and not g.over and not g.news:
             self.acc += SPEEDS[self.speed] * dt
             steps = int(self.acc)
             if steps > 40:
                 steps, self.acc = 40, 0.0
             else:
                 self.acc -= steps
+            deadline = time.perf_counter() + 0.025
             for _ in range(steps):
                 g.step_hour()
-                if g.over or g.news:
+                if g.over or g.news or time.perf_counter() > deadline:
+                    self.acc = min(self.acc, 1.0)
                     break
         self._sync_fog()
         r.update()
@@ -1063,7 +1215,7 @@ class GameScreen(Screen):
         if self._fog_hour == g.hour and (r.fog is None) == (g.difficulty != "hardcore"):
             return
         self._fog_hour = g.hour
-        vis = g.visible()
+        vis = None if self.spectate else g.visible()
         if vis is None:
             if r.fog is not None:
                 r.fog, g.dirty_all = None, True
@@ -1082,7 +1234,7 @@ class GameScreen(Screen):
         if self.plan_edit:
             self.panel = None
             if self.sel_divs and not self.game.plan["divs"]:
-                self.game.plan_set_divs(self.sel_divs)
+                self.act(self.game.plan_set_divs, sorted(self.sel_divs), self.game.player)
             self._toast("Обведите мышью зону — все провинции внутри станут целями", C_GOLD)
 
     def _plan_stroke(self, pts):
@@ -1092,22 +1244,23 @@ class GameScreen(Screen):
         mp = [r.to_map(*p) for p in pts]
         span = max(max(x for x, _ in mp) - min(x for x, _ in mp), max(y for _, y in mp) - min(y for _, y in mp))
         if len(mp) > 6 and math.dist(mp[0], mp[-1]) < max(12.0, span * 0.35):
-            added = g.plan_zone(mp)
-            g.plan["arrows"].append([(float(x), float(y)) for x, y in mp[::2] + [mp[0]]])
+            added = self.act(g.plan_zone, mp, g.player)
+            self.act(g.plan_add, [], mp[::2] + [mp[0]], g.player)
             if not g.plan["divs"]:
-                g.plan_set_divs(self.sel_divs or self._divs_near(*mp[0], radius=max(70, span)))
+                self.act(g.plan_set_divs, sorted(self.sel_divs or self._divs_near(*mp[0], radius=max(70, span))),
+                         g.player)
             self._toast(f"Зона: +{added} целей · дивизий в плане {len(g.plan['divs'])}", C_GOOD if added else C_DIM)
             return
+        provs = []
         for (x0, y0), (x1, y1) in zip(mp, mp[1:]):
             n = max(1, int(math.hypot(x1 - x0, y1 - y0) / 2))
             for k in range(n + 1):
-                p = W.province_at(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n)
-                if 0 <= p < W.n_land and p not in g.plan["targets"] and g.plan_toggle(p):
-                    added += 1
-        g.plan["arrows"].append([(float(x), float(y)) for x, y in mp[::2] + [mp[-1]]])
+                p = int(W.province_at(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n))
+                if 0 <= p < W.n_land and p not in provs:
+                    provs.append(p)
+        added = self.act(g.plan_add, provs, mp[::2] + [mp[-1]], g.player)
         if not g.plan["divs"]:
-            ids = self.sel_divs or self._divs_near(*mp[0])
-            g.plan_set_divs(ids)
+            self.act(g.plan_set_divs, sorted(self.sel_divs or self._divs_near(*mp[0])), g.player)
         self._toast(f"Стрелка: +{added} целей · дивизий в плане {len(g.plan['divs'])}", C_GOOD if added else C_DIM)
 
     def _divs_near(self, x, y, radius=70, limit=24):
@@ -1151,24 +1304,24 @@ class GameScreen(Screen):
                         "Shift+рамка — дивизии", (rect.x + 16, rect.y + 40), 13, C_DIM)
         bw, y = 196, rect.y + 72
         self.btn(s, (rect.x + 16, y, bw, 40), f"Взять выделенные ({len(self.sel_divs)})",
-                 lambda: self._toast(f"В плане дивизий: {g.plan_set_divs(self.sel_divs)}", C_GOOD), size=14,
+                 lambda: self._toast(f"В плане дивизий: {self.act(g.plan_set_divs, sorted(self.sel_divs), g.player)}",
+                                     C_GOOD), size=14,
                  enabled=bool(self.sel_divs))
         if pl["active"]:
-            self.btn(s, (rect.x + 22 + bw, y, bw, 40), "Остановить", lambda: pl.update(active=False), size=15,
+            self.btn(s, (rect.x + 22 + bw, y, bw, 40), "Остановить", lambda: self.act(g.plan_control, g.player, "stop"), size=15,
                      accent=C_RED)
         else:
             self.btn(s, (rect.x + 22 + bw, y, bw, 40), "Начать наступление", self._plan_start, size=15,
                      accent=C_GREEN, enabled=bool(pl["targets"] and pl["divs"]))
         self.btn(s, (rect.x + 28 + 2 * bw, y, bw, 40), "Очистить план",
-                 lambda: pl.update(targets=set(), divs=set(), active=False, arrows=[]), size=15)
+                 lambda: self.act(g.plan_control, g.player, "clear"), size=15)
         self.btn(s, (rect.x + 34 + 3 * bw, y, bw, 40), "Готово", lambda: setattr(self, "plan_edit", False), size=15)
 
     def _plan_start(self):
         g = self.game
-        g.plan["active"] = True
+        self.act(g.plan_control, g.player, "start")
         if any(g.at_war(g.player, g.ctag(p)) for p in g.plan["targets"]):
             self._toast("Вперёд! Дивизии идут к целям плана", C_GOOD)
-            g._run_plan()
         else:
             self._toast("План готов: наступление начнётся, как только объявите войну", C_GOLD)
 
@@ -1213,6 +1366,10 @@ class GameScreen(Screen):
             self._messages(s)
         {"research": self._research, "build": self._build, "army": self._army, "navy": self._navy,
          "diplo": self._diplo, "gens": self._generals, "nations": self._nations}.get(self.panel, lambda s: None)(s)
+        if not self.menu and not g.over:
+            self._offers(s)
+            if self.spectate or self.choose:
+                self._spectate_bar(s)
         if self.toast:
             w = ui.font(20, True).size(self.toast[0])[0] + 40
             box = pygame.Rect(SCREEN_W // 2 - w // 2, TOP_H + 8, w, 36)
@@ -1227,10 +1384,10 @@ class GameScreen(Screen):
                             "1–5 — скорость · P — план · Esc — меню", (SCREEN_W // 2 - 120, SCREEN_H - 12), 13, C_TEXT,
                          anchor="midbottom", shadow=True)
         if hover is not None and 0 <= hover < g.world.n_land and not self.panel:
-            c = g.countries[g.otag(hover)]
+            c = g.countries[g.ctag(hover)]
             txt = f"{self.prov_name(hover)} — {c.name}"
             if g.controller[hover] != g.owner[hover]:
-                txt += f"\nОккупирована: {g.countries[g.ctag(hover)].name}"
+                txt += f"\nЗахвачена у: {g.countries[g.otag(hover)].name} (до мира)"
             t = g.world.terrain[hover]
             if t:
                 txt += f"\n{TERRAIN[t][0]}: защита +{TERRAIN[t][1] - 1:.0%}, атака {TERRAIN[t][2] - 1:.0%}"
@@ -1248,6 +1405,26 @@ class GameScreen(Screen):
                 if rect.collidepoint(m):
                     ui.tooltip(s, tip, m)
                     break
+
+    def _offers(self, s):
+        g = self.game
+        mine = [o for o in g.__dict__.get("offers", ()) if o["to"] == g.player][:4]
+        for i, o in enumerate(mine):
+            fc = g.countries[o["from"]]
+            rect = pygame.Rect(SCREEN_W // 2 - 360, TOP_H + 52 + i * 62, 720, 54)
+            ui.panel(s, rect, alpha=248)
+            self._block.append(rect)
+            ui.flag(s, (rect.x + 12, rect.y + 12, 45, 30), fc.color, fc.tag)
+            text = f"{fc.name} {g.offer_text(o)}"
+            ui.draw_text(s, text if len(text) < 52 else text[:51] + "…", (rect.x + 68, rect.centery), 16, C_GOLD,
+                         bold=True, anchor="midleft")
+            for j, (label, yes, col) in enumerate((("Принять", True, C_GREEN), ("Отказать", False, C_RED))):
+                self.btn(s, (rect.right - 228 + j * 112, rect.y + 9, 104, 36), label,
+                         lambda oid=o["id"], y=yes: self._ask(self.act(g.answer_offer, g.player, oid, y)), size=15,
+                         bold=True, accent=col)
+            if o["kind"] == "req" and o["req"] == "prov":
+                for p in o["provs"]:
+                    self.app.renderer._draw_outline(s, p, (255, 200, 80), 120)
 
     def _topbar(self, s, m):
         g, c = self.game, self.me
@@ -1392,7 +1569,7 @@ class GameScreen(Screen):
                 ui.draw_text(s, f"{max(0, int(total - prog))} дн.", (box.right - 10, box.y + 32), 13, C_DIM,
                              anchor="topright")
                 self.btn(s, (box.right - 28, box.y + 4, 22, 20), "×",
-                         lambda tid=tid: setattr(c, "research", [r for r in c.research if r[0] != tid]), size=12)
+                         lambda tid=tid: self.act(c.stop_research, tid), size=12)
             else:
                 ui.draw_text(s, "Свободно! Нажми на технологию ниже", (box.x + 14, box.y + 20), 15, C_GOLD, bold=True)
         colw = (rect.w - 32) // len(CATEGORIES)
@@ -1466,7 +1643,7 @@ class GameScreen(Screen):
             ui.draw_text(s, "Из будущего — изучать дольше", (x + 20, card.bottom - 50), 13, C_BAD)
 
     def _research_start(self, tid):
-        if not self.me.start_research(tid):
+        if not self.act(self.me.start_research, tid):
             self._toast("Нет свободного слота исследований", C_BAD)
 
     def _build(self, s):
@@ -1492,7 +1669,7 @@ class GameScreen(Screen):
                     lv, mx = {"fort": (g.fort[sp], 5), "city": (g.city[sp], CITY_MAX), "silo": (g.silo[sp], 1)}[kind]
                     label = f"{b['name']}: {self.prov_name(sp)} ({lv}/{mx}) · {b['money']} $"
             self.btn(s, (rect.x + 16, y, rect.w - 32, 42), label,
-                     lambda k=kind: g.queue_build(c, k, self.sel_prov) or self._toast(
+                     lambda k=kind: self.act(g.queue_build, c, k, self.sel_prov) or self._toast(
                          "Не хватает денег" if c.money < BUILD[k]["money"] else "Негде строить", C_BAD),
                      size=15, enabled=enabled, tooltip=tip)
             y += 50
@@ -1508,7 +1685,7 @@ class GameScreen(Screen):
             ui.draw_text(s, f"{b['name']} — {self.prov_name(item['prov'])}" + ("  · ждёт денег!" if wait else ""),
                          (rect.x + 16, y), 14, C_BAD if wait else C_TEXT if working else C_DIM)
             ui.bar(s, (rect.x + 16, y + 22, rect.w - 70, 6), item["progress"] / b["cost"], (200, 170, 90))
-            self.btn(s, (rect.right - 44, y + 2, 26, 24), "×", lambda it=item: g.cancel(c, c.construction, it), size=12)
+            self.btn(s, (rect.right - 44, y + 2, 26, 24), "×", lambda it=item: self.act(g.cancel, c, c.construction, it), size=12)
             y += 40
 
     def _army(self, s):
@@ -1557,13 +1734,13 @@ class GameScreen(Screen):
             ui.draw_text(s, label + ("  · ждёт денег/людей" if wait else ""), (rect.x + 16, y), 14,
                          C_BAD if wait else C_TEXT if i + self.scroll // 36 < lines else C_DIM)
             ui.bar(s, (rect.x + 16, y + 20, rect.w - 70, 6), item["progress"] / u["cost"], (200, 120, 90))
-            self.btn(s, (rect.right - 44, y + 2, 26, 24), "×", lambda it=item: g.cancel(c, c.production, it), size=12)
+            self.btn(s, (rect.right - 44, y + 2, 26, 24), "×", lambda it=item: self.act(g.cancel, c, c.production, it), size=12)
             y += 36
         ui.draw_text(s, "Рамка ЛКМ — выделить · ПКМ — приказ · Del — стоп", (rect.x + 16, rect.bottom - 26), 13,
                      C_DIM)
-        on = g.auto_front
+        on = g.auto_on(g.player)
         self.btn(s, (rect.right - 190, rect.y + 6, 150, 28), f"Автофронт: {'ВКЛ' if on else 'ВЫКЛ'}",
-                 lambda: setattr(g, "auto_front", not on), size=13,
+                 lambda: self.act(g.set_auto_front, g.player, not on), size=13,
                  tooltip="ИИ сам ведёт ваши простаивающие дивизии на фронт и в атаки.\n"
                          "Ваши приказы всегда важнее. Выключите для полного контроля.")
 
@@ -1603,16 +1780,16 @@ class GameScreen(Screen):
             self.btn(s, (bx, box.y + 33, 140, 24), "Выделить его",
                      lambda gid=gen["id"]: self._select_gen(gid), size=13, enabled=n > 0)
             self.btn(s, (bx, box.y + 60, 140, 24), "Снять всех",
-                     lambda gid=gen["id"]: generals.release(g, gid), size=13, enabled=n > 0)
+                     lambda gid=gen["id"]: self.act(generals.release, g, gid), size=13, enabled=n > 0)
             y += 96
         free = sum(1 for d in g.by_owner.get(c.tag, ()) if d.general is None and d.id in g.divisions)
         ui.draw_text(s, f"Дивизий без генерала: {free}", (rect.x + 16, rect.bottom - 104), 15,
                      C_BAD if free else C_GOOD)
         self.btn(s, (rect.x + 16, rect.bottom - 76, 260, 40), f"Нанять ({generals.HIRE_MP} тыс. людей)",
-                 lambda: self._ask(generals.hire(g, c)), size=14, accent=C_GREEN,
+                 lambda: self._ask(self.act(generals.hire, g, c)), size=14, accent=C_GREEN,
                  enabled=len(gens) < generals.MAX_GENERALS)
         self.btn(s, (rect.x + 286, rect.bottom - 76, 258, 40), "Раздать всем свободным",
-                 lambda: generals.auto_assign(g, c), size=14, tooltip="Генералы сами заберут дивизии без командира")
+                 lambda: self.act(generals.auto_assign, g, c), size=14, tooltip="Генералы сами заберут дивизии без командира")
 
     def _nations(self, s):
         g, c = self.game, self.me
@@ -1675,7 +1852,7 @@ class GameScreen(Screen):
         self.app.renderer.draw_regions(s, missing.tolist(), (255, 60, 50), 110)
 
     def _give(self, gid):
-        n = generals.assign(self.game, gid, sorted(self.sel_divs))
+        n = self.act(generals.assign, self.game, gid, sorted(self.sel_divs))
         self._toast(f"Генералу передано дивизий: {n}" if n else "Мест нет или дивизии уже у него",
                     C_GOOD if n else C_BAD)
 
@@ -1686,7 +1863,7 @@ class GameScreen(Screen):
     def _queue_unit(self, ut):
         n = 5 if pygame.key.get_mods() & pygame.KMOD_SHIFT else 1
         for _ in range(n):
-            if not self.game.order(self.me, self.me.production, {"utype": ut, "progress": 0.0}, unit_price(ut)):
+            if not self.act(self.game.order, self.me, self.me.production, {"utype": ut, "progress": 0.0}, unit_price(ut)):
                 self._toast(f"Не хватает денег: дивизия стоит {unit_price(ut)} $", C_BAD)
                 break
 
@@ -1708,7 +1885,7 @@ class GameScreen(Screen):
                          if have else f"Нужна: {TECHS[UNLOCK[st]]['name']}", (box.x + 10, box.y + 24), 12,
                          C_DIM if have else C_BAD)
             self.btn(s, (box.right - 70, box.y + 8, 60, 28), "+1",
-                     lambda st=st: g.order(c, c.shipyard, {"stype": st, "progress": 0.0}, ship_price(st))
+                     lambda st=st: self.act(g.order, c, c.shipyard, {"stype": st, "progress": 0.0}, ship_price(st))
                      or self._toast(f"Не хватает денег: {ship_price(st)} $", C_BAD), size=15, bold=True,
                      enabled=have and c.dock > 0)
             y += 50
@@ -1719,7 +1896,7 @@ class GameScreen(Screen):
             sh = NAVAL[item["stype"]]
             ui.draw_text(s, sh["name"], (rect.x + 16, y), 14)
             ui.bar(s, (rect.x + 140, y + 6, rect.w - 200, 6), item["progress"] / sh["cost"], (90, 150, 220))
-            self.btn(s, (rect.right - 44, y, 26, 22), "×", lambda it=item: g.cancel(c, c.shipyard, it), size=12)
+            self.btn(s, (rect.right - 44, y, 26, 22), "×", lambda it=item: self.act(g.cancel, c, c.shipyard, it), size=12)
             y += 28
         y += 8
         ui.draw_text(s, "ФЛОТЫ (клик — выбрать, ПКМ по морю — плыть)", (rect.x + 16, y), 15, C_GOLD, bold=True)
@@ -1775,7 +1952,7 @@ class GameScreen(Screen):
                 ui.draw_text(s, f"Вы — марионетка «{g.countries[c.overlord].name}».", (rect.x + 16, y), 15, C_GOLD)
                 ui.draw_text(s, "Войну и мир решает хозяин, вы воюете вместе с ним.", (rect.x + 16, y + 20), 13, C_DIM)
             elif g.at_war(c.tag, t):
-                self.btn(s, (rect.x + 16, y, 250, 36), "Предложить мир", lambda: g.offer_peace(c.tag, t), size=15,
+                self.btn(s, (rect.x + 16, y, 250, 36), "Предложить мир", lambda: self._peace(t), size=15,
                          tooltip=f"Ваш контроль: {g.war_score(c.tag):.0%}, их: {g.war_score(g.boss(t)):.0%}\n"
                                  "Проигрывающий соглашается охотнее")
                 self.btn(s, (rect.x + 276, y, 250, 36), "Призвать союзников", lambda: self._call_allies(t), size=15,
@@ -1806,10 +1983,10 @@ class GameScreen(Screen):
             if c.overlord:
                 pass
             elif c.faction == name:
-                self.btn(s, (rect.right - 130, y, 110, 28), "Выйти", lambda: g.leave_faction(c.tag), size=13)
+                self.btn(s, (rect.right - 130, y, 110, 28), "Выйти", lambda: self.act(g.leave_faction, c.tag), size=13)
             else:
                 can = not any(g.at_war(c.tag, mm) for mm in f["members"]) and bool(f["members"])
-                self.btn(s, (rect.right - 130, y, 110, 28), "Вступить", lambda n=name: g.join_faction(c.tag, n),
+                self.btn(s, (rect.right - 130, y, 110, 28), "Вступить", lambda n=name: self.act(g.join_faction, c.tag, n),
                          size=13, enabled=can, tooltip="Нельзя, если воюете с членом фракции" if not can else None)
             y += 34
         y += 6
@@ -1853,49 +2030,63 @@ class GameScreen(Screen):
         g = self.game
         x = rect.x + 16
         if frozenset((c.tag, tc.tag)) in g.alliances:
-            self.btn(s, (x, y, 250, 34), "Разорвать альянс", lambda: g.break_alliance(c.tag, tc.tag), size=14,
+            self.btn(s, (x, y, 250, 34), "Разорвать альянс", lambda: self.act(g.break_alliance, c.tag, tc.tag), size=14,
                      accent=C_RED)
         elif not g.allied(c.tag, tc.tag):
-            self.btn(s, (x, y, 250, 34), "Предложить альянс", lambda: self._ask(g.propose_alliance(c.tag, tc.tag)),
+            self.btn(s, (x, y, 250, 34), "Предложить альянс", lambda: self._ask(self.act(g.propose_alliance, c.tag, tc.tag)),
                      size=14, accent=C_GREEN,
                      tooltip="Альянс: вы не нападаете друг на друга,\nпомогаете в обороне и можете ходить\n"
                              "через земли друг друга")
-        if g.allied(c.tag, tc.tag):
-            self.btn(s, (x + 262, y, 250, 34), f"Подарить {self.req_n * 10} тыс. людей",
-                     lambda: self._ask(g.gift_manpower(c.tag, tc.tag, self.req_n * 10)), size=14)
+        human = g.human(tc.tag)
+        if human:
+            ui.draw_text(s, "Живой игрок — решает сам", (x + 262, y + 9), 15, C_GOOD, bold=True)
         y += 44
-        ui.draw_text(s, "ПОПРОСИТЬ", (x, y + 6), 15, C_GOLD, bold=True)
-        self.btn(s, (x + 120, y, 34, 30), "-", lambda: setattr(self, "req_n", max(1, self.req_n - 1)), size=16)
-        ui.draw_text(s, str(self.req_n), (x + 182, y + 15), 18, bold=True, anchor="center")
-        self.btn(s, (x + 210, y, 34, 30), "+", lambda: setattr(self, "req_n", min(20, self.req_n + 1)), size=16)
-        ui.draw_text(s, "Сильным и друзьям отказывают реже. Раз в 30 дней.", (x + 256, y + 8), 12, C_DIM)
-        y += 40
-        n = self.req_n
-        w = (rect.w - 32 - 24) // 4
-        self.btn(s, (x, y, w, 34), "Провинции…", lambda: self._start_pick(tc.tag), size=14, accent=C_GREEN,
-                 tooltip="Выберите на карте, какие провинции попросить")
-        items = [(f"Деньги: {n * 50} $", "money", n * 50), (f"Людей: {n * 10} тыс.", "mp", n * 10),
-                 (f"Фабрики: {n}", "civ", n)]
-        for i, (label, kind, amount) in enumerate(items, 1):
-            self.btn(s, (x + i * (w + 8), y, w, 34), label,
-                     lambda k=kind, a=amount: self._ask(g.request(c.tag, tc.tag, k, a)), size=14,
-                     tooltip=f"У {tc.name}: {tc.money:,.0f} $".replace(",", " ") if kind == "money" else None)
+        ui.draw_text(s, "ПОПРОСИТЬ / ПОДАРИТЬ", (x, y), 15, C_GOLD, bold=True)
+        ui.draw_text(s, "Shift + −/+ — шаг ×10", (x + 196, y + 2), 12, C_DIM)
+        y += 24
+        war = g.at_war(c.tag, tc.tag)
+        have = {"money": (tc.money, c.money), "mp": (tc.manpower, c.manpower), "civ": (tc.civ, c.civ),
+                "div": (len(g._spare_divs(tc.tag)), len(g._spare_divs(c.tag)))}
+        for key, label, step in (("money", "Деньги, $", 50), ("mp", "Люди, тыс.", 10), ("civ", "Фабрики", 1),
+                                 ("div", "Дивизии", 1)):
+            self._amount_row(s, x, y, key, label, step, f"у них {int(have[key][0])} · у вас {int(have[key][1])}")
+            v = self.req[key]
+            self.btn(s, (x + 290, y + 2, 112, 32), "Попросить",
+                     lambda k=key, a=v: self._ask(self.act(g.request, c.tag, tc.tag, k, a)), size=14,
+                     accent=C_GREEN, enabled=not war,
+                     tooltip=None if human else "ИИ: сильным и друзьям отказывает реже.\nОдин запрос в 30 дней.")
+            if key != "civ":
+                self.btn(s, (x + 410, y + 2, 112, 32), "Подарить",
+                         lambda k=key, a=v: self._ask(self.act(g.gift, c.tag, tc.tag, k, a)), size=14, enabled=not war)
+            y += 42
+        self.btn(s, (x, y, 522, 34), "Попросить провинции — выбрать на карте…", lambda: self._start_pick(tc.tag),
+                 size=14, accent=C_GREEN, enabled=not war)
         y += 46
-        if not g.at_war(c.tag, tc.tag):
-            ui.draw_text(s, f"ПРОДАТЬ ОРУЖИЕ: {n} див.", (x, y), 15, C_GOLD, bold=True)
-            ui.draw_text(s, "оплата при поставке", (x + 230, y + 2), 12, C_DIM)
-            y += 24
+        if not war:
+            n = self.req["arms"]
+            self._amount_row(s, x, y, "arms", "Продать оружие", 1, "оплата при поставке")
+            y += 40
             types = [u for u in ("infantry", "artillery", "anti_tank", "tank") if c.has_unit(u)]
             bw = (rect.w - 32 - 8 * (len(types) - 1)) // max(1, len(types))
             for i, ut in enumerate(types):
                 pay = 2 * unit_price(ut) * n
                 self.btn(s, (x + i * (bw + 8), y, bw, 34), f"{LAND[ut]['short']}: +{pay} $",
-                         lambda u=ut: self._ask(g.sell_arms(c.tag, tc.tag, u, n)), size=13,
+                         lambda u=ut: self._ask(self.act(g.sell_arms, c.tag, tc.tag, u, n)), size=13,
                          tooltip=f"Ваши военные заводы сделают {n} дивизий оружия ({LAND[ut]['name'].lower()}),\n"
                                  f"{tc.name} получит войска и заплатит {pay} $ при поставке.\n"
                                  "Вдвое дороже себестоимости. Охотнее покупают, когда воюют.")
             y += 44
         return y
+
+    def _amount_row(self, s, x, y, key, label, step, sub):
+        def change(d):
+            k = 10 if pygame.key.get_mods() & pygame.KMOD_SHIFT else 1
+            self.req[key] = max(step, min(10 ** 7, self.req[key] + d * step * k))
+        ui.draw_text(s, label, (x, y), 15, bold=True)
+        ui.draw_text(s, sub, (x, y + 20), 12, C_DIM)
+        self.btn(s, (x + 140, y + 2, 32, 32), "−", lambda: change(-1), size=16)
+        ui.draw_text(s, f"{self.req[key]:,}".replace(",", " "), (x + 213, y + 18), 17, bold=True, anchor="center")
+        self.btn(s, (x + 254, y + 2, 32, 32), "+", lambda: change(1), size=16)
 
     def _start_pick(self, tag):
         g = self.game
@@ -1918,8 +2109,8 @@ class GameScreen(Screen):
         self._block.append(rect)
         ui.flag(s, (rect.x + 16, rect.y + 14, 48, 32), tc.color, tc.tag)
         ui.draw_text(s, f"Запрос провинций у: {tc.name}", (rect.x + 76, rect.y + 10), 18, C_GOLD, bold=True)
-        chance = g.prov_chance(g.player, tc.tag, list(pk["provs"]))
-        ui.draw_text(s, f"Выбрано: {len(pk['provs'])} · шанс согласия ~{chance:.0%} · клик — выбрать/убрать",
+        chance = "решает игрок" if g.human(tc.tag) else f"шанс согласия ~{g.prov_chance(g.player, tc.tag, list(pk['provs'])):.0%}"
+        ui.draw_text(s, f"Выбрано: {len(pk['provs'])} · {chance} · клик — выбрать/убрать",
                      (rect.x + 76, rect.y + 36), 14, C_TEXT)
         self.btn(s, (rect.x + 16, rect.y + 62, 330, 36), "Отправить запрос", self._send_pick, size=16,
                  accent=C_GREEN, enabled=bool(pk["provs"]))
@@ -1928,7 +2119,7 @@ class GameScreen(Screen):
 
     def _send_pick(self):
         g, pk = self.game, self.pick
-        self._ask(g.request(g.player, pk["target"], "prov", 0, provs=sorted(pk["provs"])))
+        self._ask(self.act(g.request, g.player, pk["target"], "prov", 0, provs=sorted(pk["provs"])))
         self.pick = None
 
     def _ask(self, res):
@@ -1937,15 +2128,23 @@ class GameScreen(Screen):
 
     def _war(self, t):
         self.confirm_war = 0
-        self.game.declare_war(self.game.player, t, call_chance=0.3, att_chance=0.0)
+        self.act(self.game.declare_war, self.game.player, t, call_chance=0.3, att_chance=0.0)
+
+    def _peace(self, t):
+        res = self.act(self.game.offer_peace, self.game.player, t)
+        if isinstance(res, tuple):
+            self._ask(res)
+        elif self.game.human(self.game.boss(t)):
+            self._toast("Предложение мира отправлено — ждём ответа", C_GOLD)
 
     def _call_allies(self, t):
-        ok, text = self.game.call_allies(self.game.player, t)
+        ok, text = self.act(self.game.call_allies, self.game.player, t)
         self._toast(text, C_GOOD if ok else C_BAD)
 
     def _info(self, s):
         rect = pygame.Rect(SCREEN_W // 2 - 300, SCREEN_H - 150, 600, 140)
         if self.sel_divs:
+            rect = pygame.Rect(SCREEN_W // 2 - 300, SCREEN_H - 196, 600, 186)
             ui.panel(s, rect, alpha=240)
             self._block.append(rect)
             self._info_divs(s, rect)
@@ -2009,7 +2208,21 @@ class GameScreen(Screen):
             ui.bar(s, (rect.x + 110, rect.y + 77, 280, 8), hp, (90, 200, 90))
             ui.draw_text(s, "Организация", (rect.x + 16, rect.y + 92), 13, C_DIM)
             ui.bar(s, (rect.x + 110, rect.y + 97, 280, 8), org, (230, 200, 60))
-        ui.draw_text(s, "ПКМ — идти/атаковать", (rect.x + 16, rect.bottom - 22), 13, C_DIM)
+        ui.draw_text(s, "ПКМ — идти/атаковать (все встанут в одну клетку)", (rect.x + 16, rect.bottom - 22), 13, C_DIM)
+        border = self._border()
+        fronts = sorted((t for t in {g.boss(e) for e in g.enemies[c.tag]} if g.countries[t].alive),
+                        key=lambda t: -sum(v for x, v in border.items() if g.boss(x) == t))
+        t = self.diplo_target
+        if t in g.countries and t not in fronts and not g.allied(c.tag, t) and g.countries[t].alive:
+            fronts.insert(0, t)
+        ui.draw_text(s, "Встать фронтом:", (rect.x + 16, rect.y + 134), 14, C_GOLD, bold=True)
+        for i, t in enumerate(fronts[:3]):
+            name = g.countries[t].name
+            self.btn(s, (rect.x + 140 + i * 148, rect.y + 126, 140, 32), name if len(name) < 16 else name[:15] + "…",
+                     lambda t=t: self._front(t), size=13, accent=C_RED if g.at_war(c.tag, t) else None,
+                     tooltip=f"Выделенные дивизии равномерно встанут вдоль границы: {name}")
+        if not fronts:
+            ui.draw_text(s, "нет войн — выберите страну на карте", (rect.x + 140, rect.y + 135), 13, C_DIM)
         self.btn(s, (rect.right - 130, rect.y + 12, 110, 32), "Стоп", self._stop, size=15)
         self.btn(s, (rect.right - 130, rect.y + 52, 110, 32), "Снять выбор", lambda: setattr(self, "sel_divs", set()),
                  size=13)
@@ -2032,7 +2245,7 @@ class GameScreen(Screen):
                      C_DIM)
         home = g.naval_base(c)
         self.btn(s, (rect.right - 130, rect.y + 12, 110, 32), "Домой",
-                 lambda: home is not None and g.order_fleet(f.id, home), size=15)
+                 lambda: home is not None and self.act(g.order_fleet, f.id, home), size=15)
         self.btn(s, (rect.right - 130, rect.y + 52, 110, 32), "Стоп", self._stop, size=15)
 
     def _info_prov(self, s, rect):
@@ -2049,10 +2262,11 @@ class GameScreen(Screen):
                              (rect.x + 16, rect.y + 64 + i * 20), 14)
             return
         o, ct = g.countries[g.otag(p)], g.countries[g.ctag(p)]
-        ui.flag(s, (rect.x + 16, rect.y + 40, 36, 24), o.color, o.tag)
-        ui.draw_text(s, o.name, (rect.x + 60, rect.y + 42), 15)
+        ui.flag(s, (rect.x + 16, rect.y + 40, 36, 24), ct.color, ct.tag)
+        ui.draw_text(s, ct.name, (rect.x + 60, rect.y + 42), 15)
         if ct.tag != o.tag:
-            ui.draw_text(s, f"Оккупирована: {ct.name}", (rect.x + 16, rect.y + 120), 14, C_BAD)
+            ui.draw_text(s, f"Захвачена у: {o.name} — станет вашей навсегда после мира", (rect.x + 16, rect.y + 120),
+                         14, C_GOLD)
         ui.draw_text(s, f"{TERRAIN[W.terrain[p]][0]} · Победные очки {g.vp[p]} · Фабрики {g.civ[p]} · "
                         f"Заводы {g.mil[p]} · Верфи {g.dock[p]} · Укрепления {g.fort[p]}/5", (rect.x + 16, rect.y + 74),
                      14, C_DIM)
@@ -2062,7 +2276,7 @@ class GameScreen(Screen):
                                                    for d in units[:3]), (rect.x + 16, rect.y + 98), 14)
         if o.tag == c.tag and ct.tag == c.tag:
             self.btn(s, (rect.right - 160, rect.y + 10, 140, 32), "Укрепить",
-                     lambda: g.queue_build(c, "fort", p) or self._toast(
+                     lambda: self.act(g.queue_build, c, "fort", p) or self._toast(
                          "Не хватает денег" if c.money < BUILD["fort"]["money"] else "Максимум укреплений", C_BAD),
                      size=14, tooltip="В очередь строительства: +12% защиты")
             if g.silo[p]:
@@ -2084,7 +2298,7 @@ class GameScreen(Screen):
                      lambda: self._strike("fpv", p), size=13, enabled=have, accent=C_RED, tooltip=tip)
 
     def _strike(self, kind, p):
-        ok, text = self.game.strike(self.me.tag, kind, p)
+        ok, text = self.act(self.game.strike, self.me.tag, kind, p)
         self._toast(text, C_GOOD if ok else C_BAD)
 
     def _messages(self, s):
@@ -2158,6 +2372,43 @@ class GameScreen(Screen):
                      lambda: g.news.__setitem__(slice(None), [n for n in g.news if n["options"]]),
                      modal=True, size=13)
 
+    def _switch(self, tag):
+        g = self.game
+        c = g.countries.get(tag)
+        if not c or not c.alive:
+            self._toast("Эта страна уже пала", C_BAD)
+            return
+        if tag != g.player and g.human(tag):
+            self._toast("Этой страной играет другой игрок", C_BAD)
+            return
+        if self.guest:
+            self.net.join(tag)
+        g.player = tag
+        g.over = None
+        g.__dict__.pop("_friends_hour", None)
+        g._vis_hour = -1
+        self.app.renderer.fog, g.dirty_all = None, True
+        self.spectate = self.choose = False
+        self.sel_divs, self.sel_fleet, self.sel_prov = set(), None, None
+        W = self.app.world
+        self.app.renderer.center_on(float(W.cx[c.capital]), float(W.cy[c.capital]))
+        self._toast(f"Теперь вы играете за: {c.name}", C_GOOD)
+
+    def _watch(self):
+        self.spectate, self.choose = True, False
+        self.game.over = None
+        self.app.renderer.fog, self.game.dirty_all = None, True
+
+    def _spectate_bar(self, s):
+        rect = pygame.Rect(SCREEN_W // 2 - 300, TOP_H + 8, 600, 46)
+        ui.panel(s, rect, alpha=240)
+        self._block.append(rect)
+        text = "Кликните по стране на карте, за которую играть" if self.choose else "Режим наблюдателя"
+        ui.draw_text(s, text, (rect.x + 16, rect.centery), 17, C_GOLD, bold=True, anchor="midleft")
+        if not self.choose:
+            self.btn(s, (rect.right - 210, rect.y + 6, 200, 34), "Играть за страну…",
+                     lambda: setattr(self, "choose", True), size=14, accent=C_GREEN)
+
     def _game_over(self, s):
         ov = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
         ov.fill((20, 0, 0, 170))
@@ -2166,6 +2417,9 @@ class GameScreen(Screen):
                      shadow=True)
         ui.draw_text(s, f"{self.me.name} пала {fmt_date(self.game.date)}", (SCREEN_W // 2, SCREEN_H // 2), 22,
                      anchor="center")
-        self.btn(s, (SCREEN_W // 2 - 150, SCREEN_H // 2 + 60, 300, 50), "Главное меню",
-                 lambda: self.app.go(MainMenu(self.app)), modal=True, size=18)
+        for i, (text, cb, col) in enumerate((("Наблюдать", self._watch, C_BLUE),
+                                             ("Играть за другую страну", lambda: (self._watch(), setattr(self, "choose", True)), C_GREEN),
+                                             ("Главное меню", lambda: self.app.go(MainMenu(self.app)), None))):
+            self.btn(s, (SCREEN_W // 2 - 170, SCREEN_H // 2 + 50 + i * 60, 340, 50), text, cb, modal=True, size=18,
+                     accent=col)
 

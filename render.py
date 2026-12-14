@@ -1,6 +1,6 @@
 import math
 import os
-from collections import deque
+from collections import defaultdict, deque
 
 import numpy as np
 import pygame
@@ -115,7 +115,7 @@ class MapRenderer:
         else:
             lut = [g.countries[t].color for t in g.tags]
         lut = np.array(lut, dtype=np.int16)
-        return lut[g.controller], lut[g.owner], g.controller != g.owner
+        return lut[g.controller], lut[g.controller], np.zeros(n, dtype=bool)
 
     def _paint(self, x0, y0, x1, y1, ctrl_c, own_c, occ, owner_idx):
         li, lp_all, stripe, a, b, sea, pos = self._full_static()
@@ -140,7 +140,7 @@ class MapRenderer:
     def _owner_idx(self):
         n = self.world.n_land
         out = np.full(self.world.n_prov, -1, dtype=np.int32)
-        out[:n] = self.world.prov_country[:n] if self.game is None else self.game.owner
+        out[:n] = self.world.prov_country[:n] if self.game is None else self.game.controller
         return out
 
     def _full_static(self):
@@ -488,7 +488,7 @@ class MapRenderer:
         if g is None:
             return
         n = W.n_land
-        owner = g.owner
+        owner = g.controller
         seen = np.zeros(n, dtype=bool)
         best = {}
         for start in range(n):
@@ -525,7 +525,7 @@ class MapRenderer:
             return
         if self._labels_dirty:
             g = self.game
-            key = g and (hash(g.owner.tobytes()), tuple(c.name for c in g.countries.values() if c.alive))
+            key = g and (hash(g.controller.tobytes()), tuple(c.name for c in g.countries.values() if c.alive))
             if key != getattr(self, "_labels_key", 0):
                 self._labels_key = key
                 self._compute_labels()
@@ -625,6 +625,10 @@ class MapRenderer:
         sel_paths = []
         attacks = []
         hid = self.hidden(game)
+        stacks = defaultdict(list)
+        for d in game.divisions.values():
+            if not (d.path and d.progress > 0):
+                stacks[(d.owner, d.prov)].append(d)
         for d in game.divisions.values():
             if hid(d.owner, d.prov):
                 continue
@@ -638,6 +642,11 @@ class MapRenderer:
                 attacks.append((sx, sy, tx, ty, d.owner == player))
             if is_sel and d.path:
                 sel_paths.append((sx, sy, d.path))
+            grp = None if d.path and d.progress > 0 else stacks[(d.owner, d.prov)]
+            if grp and grp[0] is not d:
+                continue
+            if grp and len(grp) > 1:
+                is_sel = any(x.id in selected for x in grp)
             if mw == 0:
                 pygame.draw.circle(screen, (10, 10, 10), (sx, sy), 5)
                 pygame.draw.circle(screen, (255, 230, 90) if is_sel else col, (sx, sy), 4)
@@ -655,6 +664,11 @@ class MapRenderer:
             pygame.draw.rect(screen, (10, 10, 10), (bx - 1, by, bw + 2, 8), border_radius=2)
             pygame.draw.rect(screen, (90, 220, 90), (bx, by + 1, int(bw * max(0, d.hp) / s["hp"]), 3))
             pygame.draw.rect(screen, (250, 210, 60), (bx, by + 4, int(bw * max(0, d.org) / s["org"]), 3))
+            if grp and len(grp) > 1:
+                bx, by = r.right - 2, r.y - 2
+                pygame.draw.circle(screen, (10, 10, 10), (bx, by), 10)
+                pygame.draw.circle(screen, (235, 60, 45), (bx, by), 9)
+                ui.draw_text(screen, str(len(grp)), (bx, by), 12, (255, 255, 255), bold=True, anchor="center")
             rk = rank(d.xp)
             for i in range(rk):
                 cx, cy = r.right - 5, r.y + 4 + i * 5
